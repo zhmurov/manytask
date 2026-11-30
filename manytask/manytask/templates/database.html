@@ -33,6 +33,10 @@
                 <button id="filter-clear" class="db-filter-clear btn btn-outline-secondary">
                     <i class="fas fa-times"></i> Clear
                 </button>
+
+                {% if is_course_admin %}
+                <span id="username-copy-status" class="small text-body-secondary" role="status"></span>
+                {% endif %}
             </div>
         </div>
 
@@ -143,6 +147,47 @@
         let currentGradeCell = null;
         let editGradeModal = null;
         const mincolwidth = 30;
+
+        function formatUsername(cell) {
+            const username = cell.getValue();
+            const repoUrl = cell.getRow().getData().repo_url;
+            const content = document.createElement('div');
+            content.className = 'd-flex align-items-center gap-1';
+
+            const label = document.createElement(repoUrl ? 'a' : 'span');
+            label.className = 'text-truncate';
+            label.textContent = username;
+            if (repoUrl) {
+                label.href = repoUrl;
+                label.target = '_blank';
+                label.rel = 'noopener noreferrer';
+            }
+
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-sm btn-outline-secondary border-0 py-0 px-1 flex-shrink-0';
+            button.title = 'Copy username';
+            button.setAttribute('aria-label', `Copy username ${username}`);
+
+            const icon = document.createElement('i');
+            icon.className = 'fas fa-copy';
+            icon.setAttribute('aria-hidden', 'true');
+            button.append(icon);
+            button.addEventListener('click', async event => {
+                event.stopPropagation();
+                const status = document.getElementById('username-copy-status');
+                status.textContent = '';
+                try {
+                    await navigator.clipboard.writeText(username);
+                    status.textContent = `Copied ${username}`;
+                } catch {
+                    status.textContent = `Could not copy ${username}`;
+                }
+            });
+
+            content.append(label, button);
+            return content;
+        }
 
         function formatTaskScore(cell) {
             const taskName = cell.getField().slice('scores.'.length);
@@ -497,19 +542,13 @@
                             field: "username",
                             frozen: true,
                             minWidth: 1,
-                            width: 120,
                             headerTooltip: "Username",
-                            formatter: function(cell) {
-                                const value = cell.getValue();
-                                const rowData = cell.getRow().getData();
-                                {% if is_course_admin %}
-                                if (rowData && rowData.repo_url) {
-                                    const url = rowData.repo_url;
-                                    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${value}</a>`;
-                                }
-                                {% endif %}
-                                return value;
-                            }
+                            {% if is_course_admin %}
+                            width: 145,
+                            formatter: formatUsername,
+                            {% else %}
+                            width: 120,
+                            {% endif %}
                         },
                         {% if is_course_admin %}
                         {
