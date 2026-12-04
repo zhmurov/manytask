@@ -10,16 +10,16 @@ from e2e import run
 
 
 @pytest.fixture()
-def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Stack:
+def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.LifecycleStack:
     monkeypatch.setattr(run, "COMPONENT", tmp_path)
-    result = run.Stack("unix:///test-only/docker.sock")
+    result = run.LifecycleStack("unix:///test-only/docker.sock", 3600, "")
     result.gitlab_ip = "172.28.1.254"
     result.gitlab_url = "http://172.28.1.254:8929"
     result.registry = "172.28.1.254:5050"
     return result
 
 
-def test_saved_compose_contains_references_without_credentials(stack: run.Stack) -> None:
+def test_saved_compose_contains_references_without_credentials(stack: run.LifecycleStack) -> None:
     config = stack.configuration()
     content = yaml.safe_dump(config)
 
@@ -28,9 +28,12 @@ def test_saved_compose_contains_references_without_credentials(stack: run.Stack)
     assert config["services"]["postgres"]["environment"]["POSTGRES_PASSWORD"] == "${E2E_STACK_PASSWORD}"
     assert config["services"]["manytask"]["environment"]["GITLAB_ADMIN_TOKEN"] == "${E2E_GITLAB_ADMIN_TOKEN:-}"
     assert "env_file" not in config["services"]["manytask"]
+    assert config["services"]["driver"]["tmpfs"] == ["/run-private:mode=0700"]
 
 
-def test_bootstrap_keeps_credentials_out_of_artifacts(stack: run.Stack, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bootstrap_keeps_credentials_out_of_artifacts(
+    stack: run.LifecycleStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
     credentials = {"admin_token": "fixture-pat", "client_id": "fixture-id", "client_secret": "fixture-oauth-secret"}
     monkeypatch.setattr(stack, "exec", Mock(return_value=json.dumps(credentials)))
 
@@ -46,7 +49,7 @@ def test_bootstrap_keeps_credentials_out_of_artifacts(stack: run.Stack, monkeypa
     )
 
 
-def test_commands_receive_private_environment(stack: run.Stack, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_commands_receive_private_environment(stack: run.LifecycleStack, monkeypatch: pytest.MonkeyPatch) -> None:
     execute = Mock(return_value="ready")
     monkeypatch.setattr(run, "command", execute)
 
@@ -55,20 +58,39 @@ def test_commands_receive_private_environment(stack: run.Stack, monkeypatch: pyt
     assert execute.call_args.kwargs["env"] is stack.environment
 
 
-def test_refuse_daemon_with_existing_containers(stack: run.Stack, monkeypatch: pytest.MonkeyPatch) -> None:
-    docker = Mock(return_value="existing-container")
-    monkeypatch.setattr(stack, "command", docker)
+def test_runner_handoff_uses_container_tmpfs(stack: run.LifecycleStack, monkeypatch: pytest.MonkeyPatch) -> None:
+    response = Mock(returncode=0, stdout="fixture-runner-token\n")
+    execute = Mock(return_value=response)
+    monkeypatch.setattr(run.subprocess, "run", execute)
+    register = Mock()
+    monkeypatch.setattr(stack, "register_runner", register)
+    commands = Mock()
+    monkeypatch.setattr(stack, "command", commands)
 
-    with pytest.raises(RuntimeError, match="dedicated daemon"):
-        stack.prepare()
+    stack.register_pending_runner()
 
-    docker.assert_called_once_with(stack.docker + ["ps", "-aq"])
-    assert not stack.network_created
+    assert execute.call_args.args[0][-2:] == ["cat", "/run-private/runner-token"]
+    register.assert_called_once_with("fixture-runner-token")
+    assert commands.call_args_list[0].args[0][-2:] == ["rm", "/run-private/runner-token"]
+    assert commands.call_args_list[1].args[0][-2:] == ["touch", "/run-private/runner-ready"]
+    assert stack.sanitized(response.stdout) == "<redacted>\n"
+    assert not list(stack.directory.iterdir())
+
+
+def test_runner_handoff_waits_until_token_exists(stack: run.LifecycleStack, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run.subprocess, "run", Mock(return_value=Mock(returncode=1)))
+    register = Mock()
+    monkeypatch.setattr(stack, "register_runner", register)
+
+    stack.register_pending_runner()
+
+    register.assert_not_called()
+    assert not stack.runner_token
 
 
 @pytest.mark.parametrize("job_type", [".docker", ".buildkit"])
 def test_runner_matches_template_requirements(
-    stack: run.Stack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job_type: str
+    stack: run.LifecycleStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job_type: str
 ) -> None:
     monkeypatch.setattr(run, "REPOSITORY", tmp_path)
     template = tmp_path / "course-template"
@@ -90,3 +112,14 @@ def test_runner_matches_template_requirements(
     else:
         assert args[args.index("--docker-volumes") + 1] == socket
         assert "--docker-security-opt" not in args
+
+
+def test_refuse_daemon_with_existing_containers(stack: run.LifecycleStack, monkeypatch: pytest.MonkeyPatch) -> None:
+    docker = Mock(return_value="existing-container")
+    monkeypatch.setattr(stack, "command", docker)
+
+    with pytest.raises(RuntimeError, match="dedicated daemon"):
+        stack.prepare()
+
+    docker.assert_called_once_with(stack.docker + ["ps", "-aq"])
+    assert not stack.network_created

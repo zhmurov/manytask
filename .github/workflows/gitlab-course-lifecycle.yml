@@ -1,0 +1,63 @@
+name: GitLab course lifecycle
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/gitlab-course-lifecycle.yml'
+      - 'manytask/e2e/**'
+
+permissions:
+  contents: read
+
+jobs:
+  gitlab-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: 0.9.5
+
+      - name: Configure the disposable runner's Docker daemon
+        run: |
+          test -z "$(docker ps -aq)"
+          sudo install -d /etc/docker
+          python3 - <<'PY' | sudo tee /etc/docker/daemon.json >/dev/null
+          import json
+          from pathlib import Path
+
+          path = Path("/etc/docker/daemon.json")
+          configuration = json.loads(path.read_text()) if path.exists() else {}
+          registries = configuration.setdefault("insecure-registries", [])
+          if "172.28.0.0/16" not in registries:
+              registries.append("172.28.0.0/16")
+          print(json.dumps(configuration))
+          PY
+          sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig}}' | jq -e '."InsecureRegistryCIDRs" | index("172.28.0.0/16")'
+
+      - name: Run real GitLab course lifecycle
+        working-directory: manytask
+        run: |
+          uv sync --locked --all-extras
+          make test-e2e E2E_DOCKER_HOST=unix:///var/run/docker.sock E2E_BUILD_TIMEOUT=1200
+
+      - name: Upload redacted lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitlab-course-lifecycle
+          include-hidden-files: true
+          path: |
+            manytask/.tmp/e2e/*/*.log
+            manytask/.tmp/e2e/*/result.json
+            manytask/.tmp/e2e/*/cleanup.json
