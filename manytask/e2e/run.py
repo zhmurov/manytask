@@ -299,10 +299,13 @@ puts({admin_token: pat.token, client_id: app.uid, client_secret: app.secret}.to_
             ],
         )
 
+    def build_images(self) -> None:
+        self.command(self.compose + ["build", "manytask"], timeout=self.build_timeout)
+
     def start(self) -> None:
         print(f"Isolated test project: {self.project}\nArtifacts: {self.directory}", flush=True)
         self.prepare()
-        self.command(self.compose + ["build", "manytask"], timeout=self.build_timeout)
+        self.build_images()
         self.command(self.compose + ["up", "-d", "gitlab", "postgres", "runner"])
         self.wait_gitlab()
         self.bootstrap()
@@ -356,6 +359,80 @@ puts({admin_token: pat.token, client_id: app.uid, client_secret: app.secret}.to_
             raise RuntimeError("Test cleanup was incomplete; inspect the dedicated daemon before reusing it")
 
 
+class LifecycleStack(Stack):
+    def __init__(self, docker_host: str, build_timeout: int, toolchain_image: str) -> None:
+        super().__init__(docker_host, build_timeout)
+        self.toolchain_image = toolchain_image
+        self.driver_container = f"{self.project}-driver"
+
+    def prepare(self) -> None:
+        super().prepare()
+        self.command(
+            ["uv", "build", "--wheel", "--out-dir", str(self.directory / "wheels"), str(REPOSITORY / "checker")]
+        )
+
+    def configuration(self) -> dict[str, Any]:
+        configuration = super().configuration()
+        configuration["services"]["driver"] = {
+            "build": {"context": str(COMPONENT / "e2e")},
+            "environment": {
+                "GITLAB_URL": self.gitlab_url,
+                "MANYTASK_URL": "http://manytask:5050",
+                "E2E_RUN": self.project,
+                "E2E_TOOLCHAIN_IMAGE": self.toolchain_image,
+                "PYTHONUNBUFFERED": "1",
+            },
+            "volumes": [f"{COMPONENT / 'e2e'}:/suite:ro", f"{self.directory}:/run-data"],
+            "tmpfs": ["/run-private:mode=0700"],
+            "working_dir": "/suite",
+            "command": ["pytest", "-q", "-s", "--tb=short", "-p", "no:cacheprovider", "test_lifecycle.py"],
+        }
+        return configuration
+
+    def build_images(self) -> None:
+        self.command(self.compose + ["build", "manytask", "driver"], timeout=self.build_timeout)
+
+    def register_pending_runner(self) -> None:
+        # The handoff lives in the driver's tmpfs, never in the host artifact directory.
+        result = subprocess.run(
+            self.docker + ["exec", self.driver_container, "cat", "/run-private/runner-token"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode:
+            return
+        self.runner_token = result.stdout.strip()
+        self.register_runner(self.runner_token)
+        self.command(self.docker + ["exec", self.driver_container, "rm", "/run-private/runner-token"])
+        self.command(self.docker + ["exec", self.driver_container, "touch", "/run-private/runner-ready"])
+
+    def run(self) -> None:
+        self.start()
+        # Stream only the test's intentionally sanitized output.
+        process = subprocess.Popen(
+            self.compose + ["run", "--rm", "-T", "--name", self.driver_container, "driver"],
+            stdin=subprocess.PIPE,
+            text=True,
+            env=self.environment,
+        )
+        assert process.stdin is not None
+        process.stdin.write(json.dumps(self.credentials))
+        process.stdin.close()
+        deadline = time.monotonic() + 2700
+        while process.poll() is None:
+            if not self.runner_token:
+                self.register_pending_runner()
+            if time.monotonic() > deadline:
+                process.terminate()
+                process.wait(timeout=30)
+                raise TimeoutError("Lifecycle exceeded 45 minutes")
+            time.sleep(1)
+        if process.returncode:
+            raise RuntimeError("Lifecycle test failed; see the sanitized artifacts")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -364,6 +441,8 @@ def main() -> None:
     parser.add_argument(
         "--keep-on-failure", action="store_true", help="Keep only the isolated test stack for debugging"
     )
+    parser.add_argument("--lifecycle", action="store_true", help="Run the teacher and student lifecycle")
+    parser.add_argument("--toolchain-image", default="", help="Optional preloaded course build image")
     parser.add_argument(
         "--build-timeout", type=int, default=3600, help="Image build timeout in seconds (default: 3600)"
     )
@@ -376,7 +455,11 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
-    stack = Stack(args.docker_host, args.build_timeout)
+    stack = (
+        LifecycleStack(args.docker_host, args.build_timeout, args.toolchain_image)
+        if args.lifecycle
+        else Stack(args.docker_host, args.build_timeout)
+    )
     failed = False
     try:
         stack.run()
