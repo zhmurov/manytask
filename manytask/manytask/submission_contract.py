@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from urllib.parse import urlsplit
 
 _MAX_COMPONENT_LENGTH = 255
@@ -75,3 +76,27 @@ class SubmissionReceipt:
     submit_time: datetime
     verdict: str
     inserted: bool = True
+
+
+class ArchiveState(StrEnum):
+    PENDING = "pending"
+    READY = "ready"
+    FAILED = "failed"
+    TOO_LARGE = "too_large"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class ArchiveObject:
+    key: str
+    sha256: str
+    size: int
+    manifest: bytes
+
+
+@dataclass(frozen=True)
+class SubmissionArchive:
+    push_id: int
+    revision_sha: str
+    state: ArchiveState
+    object: ArchiveObject | None = None
