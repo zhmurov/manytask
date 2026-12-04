@@ -95,3 +95,7 @@ docs:
 
 copy-common-config:
 	cp "$(COMMON_YAML)" "$(MANYTASK_CONFIG_OUT)"
+
+.PHONY: test-e2e-stack
+test-e2e-stack:
+	uv run python e2e/run.py --docker-host "$(E2E_DOCKER_HOST)"
