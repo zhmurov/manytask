@@ -37,3 +37,22 @@ For SourceCraft, read the organization's quotas via `GET /orgs/{org_slug}/quotas
 - [SourceCraft pricing](https://sourcecraft.dev/portal/docs/ru/sourcecraft/pricing)
 - [GitLab webhook events](https://docs.gitlab.com/user/project/integrations/webhook_events/)
 - [GitLab quotas](https://docs.gitlab.com/user/storage_usage_quotas/)
+
+## SourceCraft branch protection
+
+Add the following to the repository's `.sourcecraft/branches.yaml` on its default branch, or apply the equivalent organization policy with a repository administrator.
+
+```yaml
+branch_protection:
+  policies:
+    - target: default_branch
+      rules:
+        - prevent_force_push
+        - prevent_non_pr_changes
+        - prevent_deletion
+```
+
+As a student developer, attempt a direct push and force push. Both must fail. Open a pull request and merge it with an authorized account. Review the effective policies in SourceCraft, especially if an organization policy or an approved release account bypass applies. Private repository policies require a paid subscription. Manytask course settings do not translate GitLab access levels into SourceCraft policies.
+
+- [SourceCraft branch policy setup](https://sourcecraft.dev/portal/docs/en/sourcecraft/operations/branch-policies)
+- [SourceCraft pricing](https://sourcecraft.dev/portal/docs/ru/sourcecraft/pricing)

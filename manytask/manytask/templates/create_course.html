@@ -72,6 +72,9 @@
                     <label for="default_branch" class="form-label">{{ labels.default_branch_label }}</label>
                     <input type="text" class="form-control" id="default_branch" name="default_branch" value="main" required>
                 </div>
+                {% if rms == 'sourcecraft' %}
+                    {% include '_sourcecraft_branch_policy.html' %}
+                {% endif %}
                 {% if rms == 'gitlab' %}
                 <div class="mb-3 form-check">
                     <input type="checkbox" class="form-check-input" id="create_private_repo" name="create_private_repo">
