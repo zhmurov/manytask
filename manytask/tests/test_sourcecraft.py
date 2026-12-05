@@ -9,6 +9,7 @@ will get a false negative from the existence check and a 500
 ``SlugIsNotAvailable`` from the follow-up create call.
 """
 
+from collections.abc import Iterator
 from http import HTTPStatus
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -19,6 +20,7 @@ import pytest
 from manytask.abstract import RmsApiException, RmsUser
 from manytask.course import ProtectedBranchSettings
 from manytask.sourcecraft import SourceCraftApi, SourceCraftConfig
+from tests.rms_contract import ProjectLookup, RepositoryLookupContract
 
 TEST_ORG = "hsemanytask"
 TEST_STUDENTS_GROUP = "ami-python-basic-st-26f"
@@ -59,21 +61,33 @@ def _make_response(status_code, json_body=None):
     return response
 
 
-def test_check_project_exists_returns_true_on_200(sourcecraft_api):
-    with patch.object(sourcecraft_api, "_request", return_value=_make_response(HTTPStatus.OK)) as mock_request:
-        assert (
-            sourcecraft_api.check_project_exists(project_name=SOURCECRAFT_USERNAME, project_group=TEST_STUDENTS_GROUP)
-            is True
-        )
-    mock_request.assert_called_once_with("GET", f"repos/{TEST_ORG}/{TEST_STUDENTS_GROUP}-{SOURCECRAFT_USERNAME}")
+class TestSourceCraftRepositoryLookup(RepositoryLookupContract):
+    @pytest.fixture
+    def project_lookup(
+        self, request: pytest.FixtureRequest, sourcecraft_api: SourceCraftApi
+    ) -> Iterator[ProjectLookup]:
+        exists = bool(request.param)
+        status = HTTPStatus.OK if exists else HTTPStatus.NOT_FOUND
+        with patch.object(sourcecraft_api, "_request", return_value=_make_response(status)) as mock_request:
+            yield ProjectLookup(sourcecraft_api, SOURCECRAFT_USERNAME, TEST_STUDENTS_GROUP, exists)
+
+        mock_request.assert_called_once_with("GET", f"repos/{TEST_ORG}/{TEST_STUDENTS_GROUP}-{SOURCECRAFT_USERNAME}")
 
 
-def test_check_project_exists_returns_false_on_404(sourcecraft_api):
-    with patch.object(sourcecraft_api, "_request", return_value=_make_response(HTTPStatus.NOT_FOUND)):
-        assert (
-            sourcecraft_api.check_project_exists(project_name=SOURCECRAFT_USERNAME, project_group=TEST_STUDENTS_GROUP)
-            is False
-        )
+@pytest.mark.parametrize("org", ["engineering", "teacher-sandbox"])
+def test_repository_lookup_uses_configured_organization(org: str) -> None:
+    config = SourceCraftConfig(
+        base_url="https://sourcecraft.dev",
+        api_url="https://api.sourcecraft.tech",
+        org_slug=org,
+        oauth_token="fixture-oauth-token",
+    )
+    with patch("manytask.sourcecraft.SDK"):
+        api = SourceCraftApi(config)
+    with patch.object(api, "_request", return_value=_make_response(HTTPStatus.OK)) as request:
+        assert api.check_project_exists(SOURCECRAFT_USERNAME, TEST_STUDENTS_GROUP)
+
+    request.assert_called_once_with("GET", f"repos/{org}/{TEST_STUDENTS_GROUP}-{SOURCECRAFT_USERNAME}")
 
 
 def test_check_project_exists_raises_on_unexpected_status(sourcecraft_api):

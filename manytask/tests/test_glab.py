@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from http import HTTPStatus
 from unittest import mock
 from unittest.mock import MagicMock, patch
@@ -37,6 +38,7 @@ from tests.constants import (
     TEST_USER_URL,
     TEST_USERNAME,
 )
+from tests.rms_contract import ProjectLookup, RepositoryLookupContract
 
 TEST_CI_CONFIG_PATH = f".gitlab-ci.yml@{TEST_GROUP_PUBLIC_NAME}"
 TEST_PROTECTED_BRANCHES = [
@@ -480,26 +482,26 @@ def test_get_group_by_name_not_found(gitlab):
         gitlab_api._get_group_by_name(TEST_GROUP_NAME)
 
 
-def test_check_project_exists(gitlab, mock_gitlab_student_project):
-    gitlab_api, mock_gitlab_instance = gitlab
-    mock_gitlab_instance.projects.get.return_value = mock_gitlab_student_project
+class TestGitLabRepositoryLookup(RepositoryLookupContract):
+    @pytest.fixture
+    def project_lookup(
+        self,
+        request: pytest.FixtureRequest,
+        gitlab: tuple[GitLabApi, MagicMock],
+        mock_gitlab_student_project: Project,
+    ) -> Iterator[ProjectLookup]:
+        api, client = gitlab
+        exists = bool(request.param)
+        group = TEST_GROUP_STUDENT_NAME if exists else TEST_GROUP_NAME
+        if exists:
+            client.projects.get.return_value = mock_gitlab_student_project
+        else:
+            client.projects.get.side_effect = GitlabGetError("Not found", response_code=HTTPStatus.NOT_FOUND)
 
-    exists = gitlab_api.check_project_exists(TEST_USERNAME, TEST_GROUP_STUDENT_NAME)
+        yield ProjectLookup(api, TEST_USERNAME, group, exists)
 
-    assert exists is True
-    mock_gitlab_instance.projects.get.assert_called_once_with(f"{TEST_GROUP_STUDENT_NAME}/{TEST_USERNAME}")
-    mock_gitlab_instance.projects.list.assert_not_called()
-
-
-def test_check_project_not_exists(gitlab):
-    gitlab_api, mock_gitlab_instance = gitlab
-    mock_gitlab_instance.projects.get.side_effect = GitlabGetError("Not found", response_code=404)
-
-    exists = gitlab_api.check_project_exists(TEST_USERNAME, TEST_GROUP_NAME)
-
-    assert exists is False
-    mock_gitlab_instance.projects.get.assert_called_once_with(f"{TEST_GROUP_NAME}/{TEST_USERNAME}")
-    mock_gitlab_instance.projects.list.assert_not_called()
+        client.projects.get.assert_called_once_with(f"{group}/{TEST_USERNAME}")
+        client.projects.list.assert_not_called()
 
 
 def test_check_project_scheduled_for_deletion_is_missing(gitlab, mock_gitlab_student_project):
