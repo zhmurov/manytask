@@ -23,5 +23,10 @@ export default defineConfig({
       env: {MANYTASK_FIXTURE_PORT: '8188', MANYTASK_GRAVITY_CATALOG: '1'},
       url: 'http://127.0.0.1:8188/healthcheck',
     },
+    {
+      command: 'cd .. && PYTHONPATH=. .venv/bin/python frontend/e2e/fixture.py',
+      env: {MANYTASK_FIXTURE_PORT: '8190', MANYTASK_GRAVITY_GRADEBOOK: 'frontend'},
+      url: 'http://127.0.0.1:8190/healthcheck',
+    },
   ],
 });
