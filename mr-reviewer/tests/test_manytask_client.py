@@ -1,4 +1,4 @@
-"""Unit tests for ManytaskClient.ping."""
+"""Manytask ping response and transport contracts."""
 
 from __future__ import annotations
 
@@ -37,26 +37,22 @@ class TestPingSuccess:
 
 
 class TestPingErrors:
+    @pytest.mark.parametrize(
+        ("status", "course", "token", "expected"),
+        [
+            pytest.param(403, "python-101", "tok-bad", ManytaskTokenForbidden, id="forbidden"),
+            pytest.param(404, "no-such", "tok", ManytaskCourseNotFound, id="missing-course"),
+            pytest.param(500, "python-101", "tok", ManytaskUnavailable, id="service-error"),
+        ],
+    )
     @respx.mock
-    async def test_403_raises_forbidden(self, client: ManytaskClient) -> None:
-        respx.get("http://manytask.test/api/python-101/ping").mock(return_value=httpx.Response(403))
+    async def test_classifies_http_failure(
+        self, client: ManytaskClient, status: int, course: str, token: str, expected: type[Exception]
+    ) -> None:
+        respx.get(f"http://manytask.test/api/{course}/ping").mock(return_value=httpx.Response(status))
 
-        with pytest.raises(ManytaskTokenForbidden):
-            await client.ping("python-101", token="tok-bad")
-
-    @respx.mock
-    async def test_404_raises_course_not_found(self, client: ManytaskClient) -> None:
-        respx.get("http://manytask.test/api/no-such/ping").mock(return_value=httpx.Response(404))
-
-        with pytest.raises(ManytaskCourseNotFound):
-            await client.ping("no-such", token="tok")
-
-    @respx.mock
-    async def test_500_raises_unavailable(self, client: ManytaskClient) -> None:
-        respx.get("http://manytask.test/api/python-101/ping").mock(return_value=httpx.Response(500, text="boom"))
-
-        with pytest.raises(ManytaskUnavailable):
-            await client.ping("python-101", token="tok")
+        with pytest.raises(expected):
+            await client.ping(course, token=token)
 
     @respx.mock
     async def test_timeout_raises_unavailable(self, client: ManytaskClient) -> None:
