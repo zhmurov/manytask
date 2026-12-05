@@ -23,7 +23,15 @@
     <div class="container-fluid d-flex flex-column justify-content-center align-items-center">
         {% if gravity_catalog %}
             <div id="gravity-catalog" hidden></div>
+            <script type="application/json" id="gravity-catalog-data">{{
+                {
+                    "courses": courses,
+                    "statusOrder": status_order,
+                    "enrollUrl": url_for("course.course_page", course_name="__course__"),
+                } | tojson
+            }}</script>
             <script type="module" src="{{ gravity_catalog.script }}"></script>
+            <div id="catalog-jinja" class="d-flex flex-column align-items-center w-100">
         {% endif %}
         <h1 class="mt-4 mb-3">List of courses</h1>
 
@@ -100,6 +108,8 @@
                 </button>
             </div>
         </form>
+
+        {% if gravity_catalog %}</div>{% endif %}
 
         {% if can_create_courses %}
             <a class="btn btn-success mt-3" href="{{ url_for('instance_admin.create_course') }}">Create course</a>
