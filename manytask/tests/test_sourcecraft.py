@@ -416,3 +416,8 @@ def test_other_creation_errors_are_not_treated_as_existing_repositories(
         with pytest.raises(RmsApiException, match=error_code):
             sourcecraft_api.create_public_repo("unused", "failed-public")
     request.assert_called_once()
+
+
+def test_branch_settings_require_sourcecraft_policy_configuration(sourcecraft_api: SourceCraftApi) -> None:
+    with pytest.raises(RmsApiException, match=r"\.sourcecraft/branches\.yaml"):
+        sourcecraft_api.ensure_project_settings("project", TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES)

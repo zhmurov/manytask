@@ -19,6 +19,10 @@
     </div>
     {% endif %}
 
+    {% if rms == 'sourcecraft' %}
+        {% include '_sourcecraft_branch_policy.html' %}
+    {% endif %}
+
     <form method="POST" action="{{ url_for('instance_admin.edit_course', course_name=course.course_name) }}" class="needs-validation" novalidate>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="row">
