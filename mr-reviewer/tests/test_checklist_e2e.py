@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -75,384 +75,109 @@ def _mr_json(*, iid: int = 7, project_id: int = 42) -> dict[str, Any]:
     }
 
 
-class TestChecklistE2E:
-    def test_full_round_trip_and_idempotent_update(
-        self,
-        gitlab_adapter: GitLabAdapter,
-        mock_gitlab: responses.RequestsMock,
-        bare_remote_for_e2e: Path,
-        bot_username: str,
-    ) -> None:
-        project_id, iid = 42, 7
-
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/pipelines",
-            json=[{"id": 9001, "status": "success", "sha": "HEAD", "web_url": "x"}],
-            status=200,
-        )
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/changes",
-            json={
-                **_mr_json(iid=iid, project_id=project_id),
-                "changes": [
-                    {
-                        "old_path": "tasks/task-1/main.py",
-                        "new_path": "tasks/task-1/main.py",
-                        "new_file": False,
-                        "renamed_file": False,
-                        "deleted_file": False,
-                        "diff": "@@",
-                    }
-                ],
-            },
-            status=200,
-        )
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/changes",
-            json={
-                **_mr_json(iid=iid, project_id=project_id),
-                "changes": [
-                    {
-                        "old_path": "tasks/task-1/main.py",
-                        "new_path": "tasks/task-1/main.py",
-                        "new_file": False,
-                        "renamed_file": False,
-                        "deleted_file": False,
-                        "diff": "@@",
-                    }
-                ],
-            },
-            status=200,
-        )
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/notes",
-            json=[],
-            status=200,
-        )
-        mock_gitlab.add(
-            responses.POST,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/notes",
-            json={
-                "id": 555,
-                "body": "<!-- mr-reviewer:checklist:task-1 -->\n",
-                "author": {"username": bot_username},
-                "created_at": "2026-05-01T10:00:00.000Z",
-                "system": False,
-            },
-            status=201,
-        )
-        mock_gitlab.add(
-            responses.PUT,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}",
-            json={**_mr_json(iid=iid, project_id=project_id), "labels": ["review-needed", "checklist"]},
-            status=200,
-        )
-
-        mr = MergeRequest(
-            project_id=project_id,
-            mr_iid=iid,
-            sha="HEAD",
-            web_url=f"https://gitlab.test/group/proj/-/merge_requests/{iid}",
-            source_branch="task-1",
-            target_branch="main",
-            author_username="student",
-            labels=("review-needed",),
-            title="task-1: solution",
-            project_path_with_namespace=str(bare_remote_for_e2e),
-        )
-
-        sandbox = RunSandbox(
-            hosting=gitlab_adapter,
-            gitlab_base_url="file://",
-            gitlab_token="ignored",
-            manytask_base_url="http://manytask.test",
-            timeout_sec=5.0,
-            env_whitelist_extra={},
-            clone_url_builder=lambda m: f"file://{bare_remote_for_e2e}",
-        )
-        runner = ChecklistRunner(hosting=gitlab_adapter, sandbox=sandbox)
-        publisher = ChecklistPublisher(
-            hosting=gitlab_adapter,
-            renderer=SummaryRenderer(),
-            bot_username=bot_username,
-            label_processed="checklist",
-            label_fail="fix it",
-        )
-
-        task = TaskConfig(
-            name="task-1",
-            checklist=[
-                PipelinePassedConfig(),
-                ForbiddenFilesConfig(extensions=[".pyc"]),
-                FolderStructureConfig(required_path="tasks/task-1"),
-                RunStepConfig(command="echo hello"),
-            ],
-        )
-
-        async def go() -> list[Any]:
-            results = await runner.run(
-                task,
-                mr,
-                CheckContext(course_name="python-101", course_token="t"),
-            )
-            await publisher.publish(mr=mr, task_name="task-1", results=results)
-            return results
-
-        results = asyncio.run(go())
-
-        assert all(r.passed for r in results), [(r.name, r.message) for r in results if not r.passed]
-
-        post_notes = [
-            c
-            for c in mock_gitlab.calls
-            if c.request.method == "POST" and c.request.url.endswith(f"/merge_requests/{iid}/notes")
-        ]
-        assert len(post_notes) == 1, "first publish must POST a fresh comment"
-
-    def test_second_run_updates_same_comment(
-        self,
-        gitlab_adapter: GitLabAdapter,
-        mock_gitlab: responses.RequestsMock,
-        bare_remote_for_e2e: Path,
-        bot_username: str,
-    ) -> None:
-        project_id, iid = 42, 7
-
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/pipelines",
-            json=[{"id": 9001, "status": "success", "sha": "HEAD", "web_url": "x"}],
-            status=200,
-        )
-        for _ in range(2):
-            mock_gitlab.add(
-                responses.GET,
-                f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/changes",
-                json={
-                    **_mr_json(iid=iid, project_id=project_id),
-                    "changes": [
-                        {
-                            "old_path": "tasks/task-1/main.py",
-                            "new_path": "tasks/task-1/main.py",
-                            "new_file": False,
-                            "renamed_file": False,
-                            "deleted_file": False,
-                            "diff": "",
-                        }
-                    ],
-                },
-                status=200,
-            )
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/notes",
-            json=[
+async def test_checklist_publishes_and_updates_only_the_bot_comment(
+    gitlab_adapter: GitLabAdapter,
+    mock_gitlab: responses.RequestsMock,
+    bare_remote_for_e2e: Path,
+    bot_username: str,
+) -> None:
+    project_id, iid = 42, 7
+    path = f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}"
+    mr_body = _mr_json(iid=iid, project_id=project_id)
+    anchor = "<!-- mr-reviewer:checklist:task-1 -->"
+    student_note = {
+        "id": 42,
+        "body": f"{anchor}\nstudent comment",
+        "author": {"username": "student"},
+        "created_at": "2026-05-01T10:00:00.000Z",
+        "system": False,
+    }
+    bot_note = {
+        **student_note,
+        "id": 555,
+        "body": f"{anchor}\nchecklist summary",
+        "author": {"username": bot_username},
+    }
+    mock_gitlab.get(
+        f"{path}/pipelines",
+        json=[{"id": 9001, "status": "success", "sha": "HEAD", "web_url": "x"}],
+    )
+    mock_gitlab.get(
+        f"{path}/changes",
+        json={
+            **mr_body,
+            "changes": [
                 {
-                    "id": 555,
-                    "body": "<!-- mr-reviewer:checklist:task-1 -->\nold",
-                    "author": {"username": bot_username},
-                    "created_at": "2026-05-01T10:00:00.000Z",
-                    "system": False,
+                    "old_path": "tasks/task-1/main.py",
+                    "new_path": "tasks/task-1/main.py",
+                    "new_file": False,
+                    "renamed_file": False,
+                    "deleted_file": False,
+                    "diff": "@@",
                 }
             ],
-            status=200,
-        )
-        mock_gitlab.add(
-            responses.PUT,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/notes/555",
-            json={
-                "id": 555,
-                "body": "<!-- mr-reviewer:checklist:task-1 -->\nnew",
-                "author": {"username": bot_username},
-                "created_at": "2026-05-01T10:00:00.000Z",
-                "system": False,
-            },
-            status=200,
-        )
-        mock_gitlab.add(
-            responses.PUT,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}",
-            json={**_mr_json(iid=iid, project_id=project_id), "labels": ["checklist"]},
-            status=200,
-        )
+        },
+    )
+    mock_gitlab.get(f"{path}/notes", json=[student_note])
+    mock_gitlab.post(f"{path}/notes", json=bot_note, status=201)
+    mock_gitlab.get(f"{path}/notes", json=[student_note, bot_note])
+    mock_gitlab.put(f"{path}/notes/555", json=bot_note)
+    mock_gitlab.put(path, json={**mr_body, "labels": ["checklist"]})
+    mr = MergeRequest(
+        project_id=project_id,
+        mr_iid=iid,
+        sha="HEAD",
+        web_url=f"https://gitlab.test/group/proj/-/merge_requests/{iid}",
+        source_branch="task-1",
+        target_branch="main",
+        author_username="student",
+        labels=("review-needed",),
+        title="task-1: solution",
+        project_path_with_namespace=str(bare_remote_for_e2e),
+    )
+    sandbox = RunSandbox(
+        hosting=gitlab_adapter,
+        gitlab_base_url="file://",
+        gitlab_token="ignored",
+        manytask_base_url="http://manytask.test",
+        timeout_sec=5.0,
+        env_whitelist_extra={},
+        clone_url_builder=lambda _mr: f"file://{bare_remote_for_e2e}",
+    )
+    runner = ChecklistRunner(hosting=gitlab_adapter, sandbox=sandbox)
+    publisher = ChecklistPublisher(
+        hosting=gitlab_adapter,
+        renderer=SummaryRenderer(),
+        bot_username=bot_username,
+        label_processed="checklist",
+        label_fail="fix it",
+    )
+    task = TaskConfig(
+        name="task-1",
+        checklist=[
+            PipelinePassedConfig(),
+            ForbiddenFilesConfig(extensions=[".pyc"]),
+            FolderStructureConfig(required_path="tasks/task-1"),
+            RunStepConfig(command="echo hello"),
+        ],
+    )
 
-        mr = MergeRequest(
-            project_id=project_id,
-            mr_iid=iid,
-            sha="HEAD",
-            web_url=f"https://gitlab.test/group/proj/-/merge_requests/{iid}",
-            source_branch="task-1",
-            target_branch="main",
-            author_username="student",
-            labels=(),
-            title="t",
-            project_path_with_namespace=str(bare_remote_for_e2e),
-        )
+    results = await runner.run(task, mr, CheckContext(course_name="python-101", course_token="fixture-token"))
+    assert len(results) == len(task.checklist)
+    assert all(result.passed for result in results), [(result.name, result.message) for result in results]
+    await publisher.publish(mr=mr, task_name=task.name, results=results)
+    await publisher.publish(mr=mr, task_name=task.name, results=results)
 
-        sandbox = RunSandbox(
-            hosting=gitlab_adapter,
-            gitlab_base_url="file://",
-            gitlab_token="ignored",
-            manytask_base_url="http://manytask.test",
-            timeout_sec=5.0,
-            env_whitelist_extra={},
-            clone_url_builder=lambda m: f"file://{bare_remote_for_e2e}",
-        )
-        runner = ChecklistRunner(hosting=gitlab_adapter, sandbox=sandbox)
-        publisher = ChecklistPublisher(
-            hosting=gitlab_adapter,
-            renderer=SummaryRenderer(),
-            bot_username=bot_username,
-            label_processed="checklist",
-            label_fail="fix it",
-        )
-
-        task = TaskConfig(
-            name="task-1",
-            checklist=[
-                PipelinePassedConfig(),
-                FolderStructureConfig(required_path="tasks/task-1"),
-                RunStepConfig(command="echo hi"),
-            ],
-        )
-
-        async def go() -> None:
-            results = await runner.run(task, mr, CheckContext(course_name="c", course_token="t"))
-            await publisher.publish(mr=mr, task_name="task-1", results=results)
-
-        asyncio.run(go())
-
-        post_notes = [
-            c
-            for c in mock_gitlab.calls
-            if c.request.method == "POST" and c.request.url.endswith(f"/merge_requests/{iid}/notes")
-        ]
-        put_notes = [c for c in mock_gitlab.calls if c.request.method == "PUT" and "/notes/555" in c.request.url]
-        assert post_notes == [], "must not POST a new comment when an anchored one exists"
-        assert len(put_notes) == 1, "must UPDATE the existing comment exactly once"
-
-    def test_forged_anchor_in_student_comment_is_ignored(
-        self,
-        gitlab_adapter: GitLabAdapter,
-        mock_gitlab: responses.RequestsMock,
-        bare_remote_for_e2e: Path,
-        bot_username: str,
-    ) -> None:
-        project_id, iid = 42, 7
-
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/pipelines",
-            json=[{"id": 9001, "status": "success", "sha": "HEAD", "web_url": "x"}],
-            status=200,
-        )
-        for _ in range(2):
-            mock_gitlab.add(
-                responses.GET,
-                f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/changes",
-                json={
-                    **_mr_json(iid=iid, project_id=project_id),
-                    "changes": [
-                        {
-                            "old_path": "tasks/task-1/main.py",
-                            "new_path": "tasks/task-1/main.py",
-                            "new_file": False,
-                            "renamed_file": False,
-                            "deleted_file": False,
-                            "diff": "",
-                        }
-                    ],
-                },
-                status=200,
-            )
-        mock_gitlab.add(
-            responses.GET,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/notes",
-            json=[
-                {
-                    "id": 42,
-                    "body": "<!-- mr-reviewer:checklist:task-1 -->\nFAKE — score 100",
-                    "author": {"username": "evil-student"},
-                    "created_at": "2026-05-01T10:00:00.000Z",
-                    "system": False,
-                }
-            ],
-            status=200,
-        )
-        mock_gitlab.add(
-            responses.POST,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}/notes",
-            json={
-                "id": 777,
-                "body": "<!-- mr-reviewer:checklist:task-1 -->\nreal",
-                "author": {"username": bot_username},
-                "created_at": "2026-05-01T11:00:00.000Z",
-                "system": False,
-            },
-            status=201,
-        )
-        mock_gitlab.add(
-            responses.PUT,
-            f"https://gitlab.test/api/v4/projects/{project_id}/merge_requests/{iid}",
-            json={**_mr_json(iid=iid, project_id=project_id), "labels": ["checklist"]},
-            status=200,
-        )
-
-        mr = MergeRequest(
-            project_id=project_id,
-            mr_iid=iid,
-            sha="HEAD",
-            web_url=f"https://gitlab.test/group/proj/-/merge_requests/{iid}",
-            source_branch="task-1",
-            target_branch="main",
-            author_username="student",
-            labels=(),
-            title="t",
-            project_path_with_namespace=str(bare_remote_for_e2e),
-        )
-
-        sandbox = RunSandbox(
-            hosting=gitlab_adapter,
-            gitlab_base_url="file://",
-            gitlab_token="ignored",
-            manytask_base_url="http://manytask.test",
-            timeout_sec=5.0,
-            env_whitelist_extra={},
-            clone_url_builder=lambda m: f"file://{bare_remote_for_e2e}",
-        )
-        runner = ChecklistRunner(hosting=gitlab_adapter, sandbox=sandbox)
-        publisher = ChecklistPublisher(
-            hosting=gitlab_adapter,
-            renderer=SummaryRenderer(),
-            bot_username=bot_username,
-            label_processed="checklist",
-            label_fail="fix it",
-        )
-
-        task = TaskConfig(
-            name="task-1",
-            checklist=[
-                PipelinePassedConfig(),
-                FolderStructureConfig(required_path="tasks/task-1"),
-                RunStepConfig(command="echo hi"),
-            ],
-        )
-
-        async def go() -> None:
-            results = await runner.run(task, mr, CheckContext(course_name="c", course_token="t"))
-            await publisher.publish(mr=mr, task_name="task-1", results=results)
-
-        asyncio.run(go())
-
-        post_notes = [
-            c
-            for c in mock_gitlab.calls
-            if c.request.method == "POST" and c.request.url.endswith(f"/merge_requests/{iid}/notes")
-        ]
-        put_to_forged = [c for c in mock_gitlab.calls if c.request.method == "PUT" and "/notes/42" in c.request.url]
-        assert len(post_notes) == 1, "bot must POST its own comment"
-        assert put_to_forged == [], "bot must never UPDATE a forged student comment"
+    notes_written = [
+        call.request
+        for call in mock_gitlab.calls
+        if call.request.method in {"POST", "PUT"} and "/notes" in call.request.url
+    ]
+    assert [(request.method, request.url) for request in notes_written] == [
+        ("POST", f"{path}/notes"),
+        ("PUT", f"{path}/notes/555"),
+    ]
+    for request in notes_written:
+        body = json.loads(request.body)
+        assert anchor in body["body"]
+        assert "hello" in body["body"]

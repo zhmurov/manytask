@@ -10,6 +10,7 @@ from app.checklist.builtins import (
     PipelinePassedStep,
 )
 from app.checklist.factory import build_check_step
+from app.models import ChecklistStepUnion
 from app.models import (
     FolderStructureStep as FolderStructureConfig,
 )
@@ -26,29 +27,22 @@ from tests._fakes import FakeHostingAdapter
 
 
 class TestBuildCheckStep:
-    def test_builds_pipeline_passed(self, fake_hosting_adapter: "FakeHostingAdapter") -> None:
-        step = build_check_step(
-            PipelinePassedConfig(),
-            hosting=fake_hosting_adapter,
-            sandbox=None,
-        )
-        assert isinstance(step, PipelinePassedStep)
-
-    def test_builds_forbidden_files(self, fake_hosting_adapter: "FakeHostingAdapter") -> None:
-        step = build_check_step(
-            ForbiddenFilesConfig(extensions=[".pyc"]),
-            hosting=fake_hosting_adapter,
-            sandbox=None,
-        )
-        assert isinstance(step, ForbiddenFilesStep)
-
-    def test_builds_folder_structure(self, fake_hosting_adapter: "FakeHostingAdapter") -> None:
-        step = build_check_step(
-            FolderStructureConfig(required_path="tasks/foo"),
-            hosting=fake_hosting_adapter,
-            sandbox=None,
-        )
-        assert isinstance(step, FolderStructureStep)
+    @pytest.mark.parametrize(
+        ("configuration", "expected_step"),
+        [
+            pytest.param(PipelinePassedConfig(), PipelinePassedStep, id="pipeline"),
+            pytest.param(ForbiddenFilesConfig(extensions=[".pyc"]), ForbiddenFilesStep, id="forbidden-files"),
+            pytest.param(FolderStructureConfig(required_path="tasks/foo"), FolderStructureStep, id="folder-structure"),
+        ],
+    )
+    def test_selects_configured_step(
+        self,
+        fake_hosting_adapter: FakeHostingAdapter,
+        configuration: ChecklistStepUnion,
+        expected_step: type[PipelinePassedStep] | type[ForbiddenFilesStep] | type[FolderStructureStep],
+    ) -> None:
+        step = build_check_step(configuration, hosting=fake_hosting_adapter, sandbox=None)
+        assert isinstance(step, expected_step)
 
     def test_run_without_sandbox_raises(self, fake_hosting_adapter: "FakeHostingAdapter") -> None:
         with pytest.raises(ValueError, match="run: step requires a RunSandbox"):
