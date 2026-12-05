@@ -11,7 +11,7 @@ from flask import json, url_for
 from pytest import approx
 from werkzeug.exceptions import HTTPException
 
-from manytask.abstract import CourseAccessUser, RmsUser, StudentCourseScores, TaskScore
+from manytask.abstract import CourseAccessUser, RmsUser, StudentCourseScores, SubmissionReport, TaskScore
 from manytask.api import _parse_flags, _process_score, _update_score, _validate_and_extract_params
 from manytask.api import bp as api_bp
 from manytask.config import ManytaskConfig, ManytaskDeadlinesType, ManytaskGroupConfig, ManytaskTaskConfig
@@ -19,6 +19,7 @@ from manytask.course import ProtectedBranchSettings
 from manytask.database import DataBaseApi
 from manytask.mock_auth import MockAuthApi
 from manytask.mock_rms import MockRmsApi
+from manytask.submission_contract import SubmissionReceipt
 from manytask.web import course_bp, root_bp
 from tests.constants import (
     GITLAB_BASE_URL,
@@ -106,6 +107,7 @@ def mock_storage_api(mock_course, mock_task, mock_group):  # noqa: C901
             self.scores = {}
             self.solved = {}
             self.non_admin_users: set[str] = set()
+            self.submissions: list[SubmissionReport] = []
 
         def store_score(self, _course_name, username, task_name, update_fn, *, is_solved=None):
             old_score = self.scores.get(f"{username}_{task_name}", 0)
@@ -114,6 +116,22 @@ def mock_storage_api(mock_course, mock_task, mock_group):  # noqa: C901
             if is_solved is not None:
                 self.solved[f"{username}_{task_name}"] = is_solved
             return new_score
+
+        def store_submission(
+            self,
+            course_name: str,
+            username: str,
+            task_name: str,
+            submission: SubmissionReport,
+            update_fn: Callable[..., Any] | None = None,
+        ) -> SubmissionReceipt:
+            if submission.verdict == "OK":
+                assert update_fn is not None
+                score = self.store_score(course_name, username, task_name, update_fn)
+            else:
+                score = self.scores.get(f"{username}_{task_name}", 0)
+            self.submissions.append(submission)
+            return SubmissionReceipt(score, submission.submit_time, submission.verdict)
 
         @staticmethod
         def get_scores(_course_name, _username):
@@ -478,7 +496,8 @@ def test_report_score_missing_user(app):
         assert b"user_id" in response.data
 
 
-def test_report_score_success(app):
+@pytest.mark.parametrize("verdict", [None, "OK"])
+def test_report_score_success(app: Any, caplog: pytest.LogCaptureFixture, verdict: str | None) -> None:
     rms_user = app.rms_api.register_new_user(TEST_USERNAME, TEST_FIRST_NAME, TEST_LAST_NAME, TEST_EMAIL, TEST_PASSWORD)
     app.storage_api.stored_user.rms_id = rms_user.id
     with app.test_request_context():
@@ -488,14 +507,76 @@ def test_report_score_success(app):
             "score": "90",
             "check_deadline": "True",
         }
+        if verdict is not None:
+            data["verdict"] = verdict
         headers = {"Authorization": f"Bearer {os.environ['MANYTASK_COURSE_TOKEN']}"}
         expected_data = {"username": TEST_USERNAME, "score": 90}
 
-        response = app.test_client().post(f"/api/{TEST_COURSE_NAME}/report", data=data, headers=headers)
+        with caplog.at_level("INFO", logger="manytask.api"):
+            response = app.test_client().post(f"/api/{TEST_COURSE_NAME}/report", data=data, headers=headers)
         assert response.status_code == HTTPStatus.OK
         data = json.loads(response.data)
         assert data["username"] == expected_data["username"]
         assert data["score"] == expected_data["score"]
+        assert data["verdict"] == "OK"
+        assert app.storage_api.scores[f"{TEST_USERNAME}_{TEST_TASK_NAME}"] == expected_data["score"]
+        assert "verdict=OK" in caplog.text
+        assert len(app.storage_api.submissions) == 1
+        assert app.storage_api.submissions[0].verdict == "OK"
+        assert app.storage_api.submissions[0].score == expected_data["score"]
+
+
+@pytest.mark.parametrize("old_score", [None, 80, -42])
+def test_report_failed_submission_preserves_scores(
+    app: Any, caplog: pytest.LogCaptureFixture, old_score: int | None
+) -> None:
+    rms_user = app.rms_api.register_new_user(TEST_USERNAME, TEST_FIRST_NAME, TEST_LAST_NAME, TEST_EMAIL, TEST_PASSWORD)
+    storage = app.storage_api
+    storage.stored_user.rms_id = rms_user.id
+    if old_score is not None:
+        storage.scores[f"{TEST_USERNAME}_{TEST_TASK_NAME}"] = old_score
+    existing_scores = storage.scores.copy()
+    storage.store_score = MagicMock(side_effect=AssertionError("Failed submissions must not update scores"))
+    storage.calculate_and_save_grade = MagicMock(
+        side_effect=AssertionError("Failed submissions must not update grades")
+    )
+    data = {
+        "task": TEST_TASK_NAME,
+        "username": rms_user.username,
+        "verdict": "FAIL",
+        "allow_reduction": "True",
+        # Failed submissions do not need a usable score.
+        "score": "unavailable",
+    }
+    with caplog.at_level("INFO", logger="manytask.api"):
+        response = app.test_client().post(f"/api/{TEST_COURSE_NAME}/report", data=data, headers=_valid_token_headers())
+    assert response.status_code == HTTPStatus.OK
+    assert response.json["verdict"] == "FAIL"
+    assert response.json["score"] == (old_score if old_score is not None else 0)
+    storage.store_score.assert_not_called()
+    storage.calculate_and_save_grade.assert_not_called()
+    assert storage.scores == existing_scores
+    assert "verdict=FAIL" in caplog.text
+    assert f"task={TEST_TASK_NAME}" in caplog.text
+    assert "reported_score=unavailable" in caplog.text
+    assert len(storage.submissions) == 1
+    assert storage.submissions[0].verdict == "FAIL"
+    assert storage.submissions[0].score is None
+
+
+@pytest.mark.parametrize("verdict", ["", "WA"])
+def test_report_rejects_unknown_verdict(app: Any, verdict: str) -> None:
+    rms_user = app.rms_api.register_new_user(TEST_USERNAME, TEST_FIRST_NAME, TEST_LAST_NAME, TEST_EMAIL, TEST_PASSWORD)
+    app.storage_api.stored_user.rms_id = rms_user.id
+
+    response = app.test_client().post(
+        f"/api/{TEST_COURSE_NAME}/report",
+        data={"task": TEST_TASK_NAME, "username": rms_user.username, "verdict": verdict, "score": "90"},
+        headers=_valid_token_headers(),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert not app.storage_api.scores
 
 
 def test_report_negative_integer_score(app):

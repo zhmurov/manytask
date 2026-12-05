@@ -4,7 +4,18 @@ import re
 from datetime import datetime
 from typing import Any, List, Optional
 
-from sqlalchemy import JSON, BigInteger, DateTime, Enum, ForeignKey, MetaData, UniqueConstraint, func
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    MetaData,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, DynamicMapped, Mapped, mapped_column, relationship, validates
 from sqlalchemy.types import TypeDecorator
@@ -323,6 +334,9 @@ class UserOnCourse(Base):
     user: Mapped["User"] = relationship(back_populates="users_on_courses")
     course: Mapped["Course"] = relationship(back_populates="users_on_courses")
     grades: DynamicMapped["Grade"] = relationship(back_populates="user_on_course", cascade="all, delete-orphan")
+    submissions: DynamicMapped["Submission"] = relationship(
+        back_populates="user_on_course", cascade="all, delete-orphan"
+    )
 
 
 class Deadline(Base):
@@ -375,6 +389,7 @@ class Task(Base):
     # relationships
     group: Mapped["TaskGroup"] = relationship(back_populates="tasks")
     grades: Mapped[List["Grade"]] = relationship(back_populates="task", cascade="all, delete-orphan")
+    submissions: DynamicMapped["Submission"] = relationship(back_populates="task", cascade="all, delete-orphan")
 
 
 class Grade(Base):
@@ -392,6 +407,69 @@ class Grade(Base):
     # relationships
     user_on_course: Mapped["UserOnCourse"] = relationship(back_populates="grades")
     task: Mapped["Task"] = relationship(back_populates="grades")
+
+
+class SubmissionPush(Base):
+    __tablename__ = "submission_pushes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_on_course_id: Mapped[int] = mapped_column(ForeignKey(UserOnCourse.id, ondelete="CASCADE"), index=True)
+    provider: Mapped[str]
+    event_id: Mapped[str]
+    repository_id: Mapped[str]
+    revision_sha: Mapped[str]
+    before_sha: Mapped[str | None]
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    archive_state: Mapped[str] = mapped_column(server_default="pending")
+    archive_key: Mapped[str | None]
+    archive_sha256: Mapped[str | None]
+    archive_size: Mapped[int | None]
+    archive_manifest: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+    __table_args__ = (UniqueConstraint("provider", "event_id", name="uq_submission_pushes_provider_event"),)
+
+
+class SubmissionRun(Base):
+    __tablename__ = "submission_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    push_id: Mapped[int] = mapped_column(ForeignKey(SubmissionPush.id, ondelete="CASCADE"))
+    provider_run_id: Mapped[str]
+    tasks: Mapped[list[str]] = mapped_column(JSON)
+    config_version: Mapped[str]
+    checker_version: Mapped[str]
+    run_url: Mapped[str | None]
+
+    outcome: Mapped[str | None]
+    failure_stage: Mapped[str | None]
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (UniqueConstraint("push_id", "provider_run_id", name="uq_submission_runs_push_run"),)
+
+
+class Submission(Base):
+    __tablename__ = "submissions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_on_course_id: Mapped[int] = mapped_column(ForeignKey(UserOnCourse.id))
+    task_id: Mapped[int] = mapped_column(ForeignKey(Task.id), index=True)
+    verdict: Mapped[str] = mapped_column(default="OK", server_default="OK")
+    # Reported points before deadline penalties; unavailable for non-OK reports.
+    score: Mapped[Optional[int]]
+    applied_score: Mapped[Optional[int]]
+    run_id: Mapped[int | None] = mapped_column(ForeignKey(SubmissionRun.id, ondelete="SET NULL"))
+    response_score: Mapped[int | None]
+    submit_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_submissions_user_task_time", "user_on_course_id", "task_id", "submit_time"),
+        UniqueConstraint("run_id", "task_id", name="uq_submissions_run_task"),
+    )
+
+    user_on_course: Mapped["UserOnCourse"] = relationship(back_populates="submissions")
+    task: Mapped["Task"] = relationship(back_populates="submissions")
 
 
 class ComplexFormula(Base):

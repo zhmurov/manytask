@@ -30,7 +30,7 @@ from yandex.cloud.iam.v1.yandex_passport_user_account_service_pb2_grpc import Ya
 from yandexcloud._sdk import SDK
 
 from .abstract import RmsApi, RmsApiException, RmsUser
-from .course import CourseRepository, ProtectedBranchSettings
+from .course import Course, CourseRepository, ProtectedBranchSettings
 from .utils.sourcecraft import normalize_string
 
 logger = logging.getLogger(__name__)
@@ -521,6 +521,43 @@ class SourceCraftApi(RmsApi):
                 break
             operation = response.json()
         raise RmsApiException("The SourceCraft grading secret setup did not complete")
+
+    def resolve_submission_repository(self, course: Course, repository_id: str, pusher_id: str) -> str:
+        identifier = quote(repository_id, safe="")
+        response = self._request("GET", f"repos/id:{identifier}")
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("The SourceCraft submission repository could not be verified")
+        repo = response.json()
+        user = self.get_rms_user_by_id(pusher_id)
+        slug = f"{course.gitlab_course_students_group}-{normalize_string(user.username)}"
+        if (
+            user.id != pusher_id
+            or repo.get("id") != repository_id
+            or repo.get("organization", {}).get("slug") != self._org_slug
+            or repo.get("visibility") != "private"
+            or repo.get("slug") != slug
+            or not self.check_user_has_repo_access(user.id, user.username, course.gitlab_course_students_group)
+        ):
+            raise RmsApiException("The SourceCraft repository is outside the pusher's course enrollment")
+        return f"https://git.sourcecraft.dev/{quote(self._org_slug, safe='')}/{quote(slug, safe='')}.git"
+
+    def verify_grading_run(self, repo_id: str, run_slug: str) -> str:
+        identifier = quote(repo_id, safe="")
+        response = self._request("GET", f"repos/id:{identifier}")
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("The private SourceCraft grading repository could not be verified")
+        repo = response.json()
+        if (
+            repo.get("id") != repo_id
+            or repo.get("organization", {}).get("slug") != self._org_slug
+            or repo.get("visibility") != "private"
+        ):
+            raise RmsApiException("The grading repository must be private and in the configured organization")
+        slug = quote(repo["slug"], safe="")
+        response = self._request("GET", f"repos/{self._org_slug}/{slug}/cicd/runs/{run_slug}")
+        if response.status_code != HTTPStatus.OK or response.json().get("slug") != run_slug:
+            raise RmsApiException("The SourceCraft grading run could not be verified")
+        return f"{self._base_url.rstrip('/')}/{self._org_slug}/{slug}/cicd/runs/{run_slug}"
 
     def check_project_exists(
         self,

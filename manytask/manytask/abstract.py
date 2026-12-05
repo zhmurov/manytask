@@ -7,6 +7,17 @@ from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
 from .course import Course, CourseConfig, CourseProvisioning, CourseRepository, CourseStatus, ProtectedBranchSettings
+from .submission_contract import (
+    ArchiveObject,
+    ArchiveState,
+    ProviderPush,
+    RegisteredPush,
+    RunCompletion,
+    RunRegistration,
+    ScopedSubmissionReport,
+    SubmissionArchive,
+    SubmissionReceipt,
+)
 
 
 @dataclass
@@ -63,6 +74,16 @@ class TaskScore:
 
     score: int
     is_solved: bool
+
+
+@dataclass(frozen=True)
+class SubmissionReport:
+    """One reported attempt; score is in points before deadline penalties, or unavailable."""
+
+    submit_time: datetime
+    verdict: str = "OK"
+    score: int | None = None
+    run_id: int | None = None
 
 
 @dataclass
@@ -181,6 +202,49 @@ class StorageApi(ABC):
         *,
         is_solved: bool | None = None,
     ) -> int: ...
+
+    @abstractmethod
+    def store_submission(
+        self,
+        course_name: str,
+        username: str,
+        task_name: str,
+        submission: SubmissionReport,
+        update_fn: Callable[..., Any] | None = None,
+    ) -> SubmissionReceipt:
+        """Store an attempt and score atomically, or return the receipt for a replay."""
+        ...
+
+    @abstractmethod
+    def register_submission_push(self, push: ProviderPush) -> int: ...
+
+    @abstractmethod
+    def start_submission_run(self, push_id: int, registration: RunRegistration) -> int: ...
+
+    @abstractmethod
+    def get_submission_archive(self, push_id: int) -> SubmissionArchive: ...
+
+    @abstractmethod
+    def store_submission_archive(
+        self, push_id: int, state: ArchiveState, archive: ArchiveObject | None = None
+    ) -> SubmissionArchive: ...
+
+    @abstractmethod
+    def get_submission_report_scope(self, course_name: str, run_id: int, task_name: str) -> ScopedSubmissionReport: ...
+
+    @abstractmethod
+    def get_registered_push(self, push_id: int) -> RegisteredPush: ...
+
+    @abstractmethod
+    def find_registered_push(self, provider: str, event_id: str) -> RegisteredPush | None: ...
+
+    @abstractmethod
+    def list_submission_provider_runs(self, push_id: int) -> list[str]: ...
+
+    @abstractmethod
+    def finish_submission_run(
+        self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
+    ) -> datetime: ...
 
     @abstractmethod
     def create_course(
