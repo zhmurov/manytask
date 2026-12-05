@@ -1,9 +1,9 @@
 ---
 name: manytask-private-repo
-description: Populate a Manytask private repository (private repo) in a local folder using course-template as a reference. Use for requests such as "populate the XXX folder with the Manytask private repo with a Python hello world task"; prepare tasks, checker configuration, Docker and CI, including GitLab or SourceCraft CI and manual access setup.
+description: Prepare or maintain a Manytask private course repository. Use for new course contents from course-template, adding or editing existing tasks and deadlines, previewing course changes, and configuring GitLab or SourceCraft CI. Preserve the course's files and history.
 ---
 
-# Populate a Manytask private repository
+# Prepare and maintain a Manytask private repository
 
 Work in an existing local clone of the private course repository. Confirm where
 the private, assignment and student repositories live and which RMS the Manytask
@@ -14,6 +14,11 @@ instance uses. Both routes share the course content and local export checks.
   private grading. Read it before choosing CI files or asking for credentials.
 - **GitLab** uses the questions and manual CI settings below and the
   [GitLab setup guide](references/usage.md).
+
+For an existing course, read [Maintain tasks and deadlines](references/update-course.md)
+before editing. Use the existing configuration and provider settings as inputs.
+When the request concerns only a task or deadline, proceed without the
+integration questionnaire.
 
 ## Recognize the request
 
