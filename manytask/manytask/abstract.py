@@ -19,6 +19,7 @@ from .submission_contract import (
     SubmissionHistoryRow,
     SubmissionReceipt,
 )
+from .verdict import SubmissionVerdict
 
 
 @dataclass
@@ -82,7 +83,7 @@ class SubmissionReport:
     """One reported attempt; score is in points before deadline penalties, or unavailable."""
 
     submit_time: datetime
-    verdict: str = "OK"
+    verdict: SubmissionVerdict = SubmissionVerdict.OK
     score: int | None = None
     run_id: int | None = None
 
