@@ -71,6 +71,13 @@ jobs:
           make copy-common-config
           make run-manytask-tests
 
+      - name: Test web interactions in Chromium
+        working-directory: manytask
+        run: |
+          npm ci --prefix tests/browser
+          npm exec --prefix tests/browser -- playwright install --with-deps chromium
+          npm test --prefix tests/browser
+
   lint-checker:
     runs-on: ubuntu-latest
     steps:

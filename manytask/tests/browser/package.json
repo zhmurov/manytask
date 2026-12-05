@@ -1,0 +1,12 @@
+{
+  "name": "manytask-browser-tests",
+  "private": true,
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "bootstrap": "5.3.1",
+    "tabulator-tables": "5.6.1"
+  }
+}
