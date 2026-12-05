@@ -123,3 +123,18 @@ def test_refuse_daemon_with_existing_containers(stack: run.LifecycleStack, monke
 
     docker.assert_called_once_with(stack.docker + ["ps", "-aq"])
     assert not stack.network_created
+
+
+@pytest.mark.parametrize("host", ["", " "])
+def test_launcher_rejects_an_empty_docker_host(
+    host: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.argv", ["run.py", "--docker-host", host])
+    create_stack = Mock()
+    monkeypatch.setattr(run, "Stack", create_stack)
+
+    with pytest.raises(SystemExit, match="2"):
+        run.main()
+
+    create_stack.assert_not_called()
+    assert "must explicitly identify the dedicated Docker daemon" in capsys.readouterr().err
