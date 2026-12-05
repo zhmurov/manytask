@@ -531,6 +531,10 @@ class RmsApi(ABC):
         username: str,
     ) -> RmsUser: ...
 
+    def get_rms_user_for_auth_login(self, username: str) -> RmsUser:
+        """Resolve identity for login, independently of display or repository naming."""
+        return self.get_rms_user_by_username(username)
+
     @abstractmethod
     def create_course_group(
         self,

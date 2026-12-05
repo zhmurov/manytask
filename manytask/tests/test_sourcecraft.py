@@ -416,3 +416,13 @@ def test_other_creation_errors_are_not_treated_as_existing_repositories(
         with pytest.raises(RmsApiException, match=error_code):
             sourcecraft_api.create_public_repo("unused", "failed-public")
     request.assert_called_once()
+
+
+def test_signup_identity_never_falls_back_to_matching_slug(sourcecraft_api: SourceCraftApi) -> None:
+    with (
+        patch.object(sourcecraft_api, "_get_cloud_id_by_yandex_login", side_effect=RmsApiException("missing")),
+        patch.object(sourcecraft_api, "_get_user_profile") as profile,
+        pytest.raises(RmsApiException, match="missing"),
+    ):
+        sourcecraft_api.get_rms_user_for_auth_login(YANDEX_LOGIN)
+    profile.assert_not_called()
