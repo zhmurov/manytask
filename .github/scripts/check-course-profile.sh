@@ -42,5 +42,12 @@ case "$extension" in
     *) echo "Unsupported language profile: $extension" >&2; exit 1 ;;
 esac > "/work/student/$source_path"
 
-expect_failed_grade
+if [ "$extension" = py ]; then
+    # The Python private stage awards partial credit.
+    grade /work/student > /work/grade.log 2>&1
+    cat /work/grade.log
+    grep -E "percentage=0\.[0-9]+, name='Run private tests'" /work/grade.log
+else
+    expect_failed_grade
+fi
 grep -E 'Running "[^"]*[Pp]rivate tests" stage:' /work/grade.log
