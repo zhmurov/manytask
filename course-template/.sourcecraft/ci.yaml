@@ -154,6 +154,15 @@ workflows:
       shared: true
       max_cube_duration: 15m
     inputs:
+      EVENT_ID:
+        type: string
+        required: true
+      STUDENT_REPO_ID:
+        type: string
+        required: true
+      DISPATCHER_RUN_SLUG:
+        type: string
+        required: true
       CLONE_URL:
         type: string
         required: true
@@ -179,6 +188,10 @@ workflows:
               REF_NAME: ${{ inputs.REF_NAME }}
               COMMIT_SHA: ${{ inputs.COMMIT_SHA }}
               BASE_SHA: ${{ inputs.BASE_SHA }}
+              EVENT_ID: ${{ inputs.EVENT_ID }}
+              STUDENT_REPO_ID: ${{ inputs.STUDENT_REPO_ID }}
+              DISPATCHER_RUN_SLUG: ${{ inputs.DISPATCHER_RUN_SLUG }}
+              MANYTASK_TOKEN: ${{ secrets.MANYTASK_TOKEN }}
             script:
               - |
                 set -eu
@@ -186,9 +199,22 @@ workflows:
                 work=$(mktemp -d)
                 output="$SOURCECRAFT_WORKSPACE/output.txt"
                 container=
+                phase=setup
+                outcome=infrastructure_error
                 exec 3>&1
-                trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null; fi; rm -rf "$work"; cat "$output" >&3' EXIT
+                complete() {
+                  status=$?
+                  if [ -f "$work/receipt.json" ]; then
+                    python3 .sourcecraft/report.py finish "$work/receipt.json" "$outcome" "$phase" || status=1
+                  fi
+                  if [ -n "$container" ]; then docker rm -f "$container" >/dev/null; fi
+                  rm -rf "$work"
+                  cat "$output" >&3
+                  exit "$status"
+                }
+                trap complete EXIT
                 exec >"$output" 2>&1
+                apk add --no-cache python3
 
                 case "$CLONE_URL" in
                   https://git@git.sourcecraft.dev/*) CLONE_URL="https://${CLONE_URL#https://git@}" ;;
@@ -212,6 +238,9 @@ workflows:
                 valid_sha "$COMMIT_SHA"
                 valid_sha "$BASE_SHA"
                 git check-ref-format "refs/heads/$REF_NAME"
+                phase=register
+                python3 .sourcecraft/report.py start "$work/receipt.json"
+                phase=source_checkout
                 auth=$(printf 'git:%s' "$IAM_TOKEN" | base64 | tr -d '\n')
                 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
                   GIT_CONFIG_KEY_0=http.https://git.sourcecraft.dev/.extraHeader GIT_CONFIG_VALUE_0= \
@@ -222,8 +251,10 @@ workflows:
                 unset IAM_TOKEN auth
                 git -C "$work/student" merge-base --is-ancestor "$COMMIT_SHA" HEAD
                 git -C "$work/student" checkout --quiet --detach "$COMMIT_SHA"
+                phase=image_preparation
                 docker pull "$COURSE_GRADE_IMAGE"
                 container=$(docker create --network none --cap-drop ALL \
+                  --env MANYTASK_RESULT_FILE=/tmp/manytask-results.jsonl \
                   --security-opt no-new-privileges --pids-limit 256 --workdir /submission \
                   "$COURSE_GRADE_IMAGE" sh -ec '
                     # The host and container can use different numeric UIDs.
@@ -231,8 +262,19 @@ workflows:
                     exec checker grade --base-ref "$1" . /opt/course
                   ' grade "$BASE_SHA")
                 docker cp "$work/student/." "$container:/submission"
-                docker start -a "$container"
-                test "$(docker wait "$container")" = 0
+                phase=tests
+                if docker start -a "$container" && [ "$(docker wait "$container")" = 0 ]; then
+                  outcome=success
+                else
+                  outcome=incorrect
+                fi
+                if docker cp "$container:/tmp/manytask-results.jsonl" "$work/results.jsonl" 2>/dev/null; then
+                  if ! python3 .sourcecraft/report.py scores "$work/receipt.json" "$work/results.jsonl"; then
+                    phase=reporting
+                    outcome=infrastructure_error
+                  fi
+                fi
+                test "$outcome" = success
             artifacts:
               paths:
                 - output.txt

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Optional, Self
@@ -59,6 +60,19 @@ class ManytaskPlugin(PluginABC):
             return self
 
     def _run(self, args: Args, *, verbose: bool = False) -> PluginOutput:  # type: ignore[override]
+        output_file = os.environ.get("MANYTASK_RESULT_FILE")
+        if output_file:
+            with Path(output_file).open("a", encoding="utf-8") as results:
+                json.dump(
+                    {
+                        "task": args.task_name,
+                        "score": args.score,
+                        "verdict": args.verdict,
+                    },
+                    results,
+                )
+                results.write("\n")
+            return PluginOutput(output=f"Recorded task result for {args.task_name}")
         output: list[str] = []
 
         if not args.send_time.tzinfo:
