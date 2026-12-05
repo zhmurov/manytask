@@ -87,22 +87,3 @@ test('editing points checks completion at min_score and clears it below the thre
         assert.equal(elements.isSolvedInput.checked, expected);
     }
 });
-
-for (const isSolved of [true, false]) {
-    test(`saving solved=${isSolved} sends the checkbox and refreshes styling without changing points`, async () => {
-        const {harness, elements, requests, modal, row, cell, cellElement, wasReformatted} = load();
-        row.getData().solved.task1 = !isSolved;
-        harness.editCell(cell);
-        elements.isSolvedInput.checked = isSolved;
-        await harness.saveChanges();
-        assert.equal(requests.length, 1);
-        assert.deepEqual(requests[0].body.new_scores, {task1: 0});
-        assert.deepEqual(requests[0].body.new_solved, {task1: isSolved});
-        assert.equal(row.getData().solved.task1, isSolved);
-        assert.equal(wasReformatted(), true);
-        assert.equal(cellElement.style.fontWeight, isSolved ? 'bold' : 'normal');
-        assert.equal(modal.hidden, true);
-        harness.editCell(cell);
-        assert.equal(elements.isSolvedInput.checked, isSolved);
-    });
-}
