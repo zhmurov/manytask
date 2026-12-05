@@ -59,6 +59,7 @@ from manytask.models import (
     UserOnNamespaceRole,
 )
 from manytask.submission_archive import archive_submission
+from manytask.submission_backfill import HistoricalCiRecord, HistoricalTaskEvidence, backfill_submission
 from manytask.submission_contract import ArchiveState, ProviderPush, RunRegistration, SubmissionConflict
 from manytask.utils.flask import get_courses
 from manytask.web import course_bp, instance_admin_bp
@@ -2724,3 +2725,57 @@ def test_snapshot_verification_and_retry(submission_app: Any, session: Session, 
     assert json.loads(result.object.manifest)["revision_sha"] == revision
     assert db_api.get_submission_archive(push_id) == result
     assert db_api.store_submission_archive(push_id, ArchiveState.FAILED) == result
+
+
+def test_historical_backfill_preserves_finished_course_grades(
+    submission_app: Any, session: Session, tmp_path: Path
+) -> None:
+    db = submission_app.storage_api
+    repo, revision = build_student_repo(tmp_path)
+    rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
+    staff_score = 72
+    historical_score = 25
+    db.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", lambda *_: staff_score)
+    session.query(Course).filter_by(name=FIRST_COURSE_NAME).one().status = CourseStatus.FINISHED
+    session.commit()
+
+    record = HistoricalCiRecord(
+        provider="gitlab",
+        pipeline_id="old-pipeline-1",
+        course_name=FIRST_COURSE_NAME,
+        rms_user_id=rms_id,
+        repository_id="repo-1",
+        repository=repo.relative_to(tmp_path),
+        revision_sha=revision,
+        attempts=[
+            HistoricalTaskEvidence(
+                task_name="task_0_0",
+                verdict="OK",
+                submit_time=datetime(2000, 2, 1, tzinfo=timezone.utc),
+                reported_score=historical_score,
+            ),
+            HistoricalTaskEvidence(
+                task_name="task_0_1", verdict="FAIL", submit_time=datetime(2000, 2, 1, tzinfo=timezone.utc)
+            ),
+        ],
+    )
+    objects: dict[str, bytes] = {}
+    archive = MagicMock()
+    archive.put.side_effect = objects.__setitem__
+    archive.get.side_effect = lambda key, _: objects[key]
+
+    preview = backfill_submission(db, archive, tmp_path, record)
+    assert preview.status == "confirmed"
+    assert session.query(Submission).count() == 0
+    archive.put.assert_not_called()
+    scores_only = record.model_copy(update={"revision_sha": None, "applied_score": staff_score})
+    assert backfill_submission(db, archive, tmp_path, scores_only, apply=True).status == "score_only"
+    missing = record.model_copy(update={"revision_sha": "f" * 40})
+    assert backfill_submission(db, archive, tmp_path, missing).status == "revision_unavailable"
+
+    imported = backfill_submission(db, archive, tmp_path, record, apply=True)
+    assert imported.status == "imported"
+    assert backfill_submission(db, archive, tmp_path, record, apply=True) == imported
+    session.expire_all()
+    assert session.query(Grade).one().score == staff_score
+    assert {attempt.score for attempt in session.query(Submission).all()} == {historical_score, None}

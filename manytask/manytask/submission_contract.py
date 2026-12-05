@@ -100,3 +100,12 @@ class SubmissionArchive:
     revision_sha: str
     state: ArchiveState
     object: ArchiveObject | None = None
+
+
+@dataclass(frozen=True)
+class HistoricalResult:
+    task_name: str
+    verdict: str
+    submitted_at: datetime
+    reported_score: int | None = None
+    applied_score: int | None = None

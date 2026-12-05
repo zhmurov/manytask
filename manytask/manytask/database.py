@@ -50,6 +50,7 @@ from .models import (
 from .submission_contract import (
     ArchiveObject,
     ArchiveState,
+    HistoricalResult,
     ProviderPush,
     RunRegistration,
     SubmissionArchive,
@@ -643,11 +644,11 @@ class DataBaseApi(StorageApi):
         grade.last_submit_date = datetime.now(timezone.utc)
         return new_score
 
-    def register_submission_push(self, push: ProviderPush) -> int:
+    def register_submission_push(self, push: ProviderPush, *, historical: bool = False) -> int:
         """Register trusted provider metadata against the existing course enrollment."""
         with self._session_create() as session, session.begin():
             course = self._get(session, models.Course, name=push.course_name)
-            if course.status == CourseStatus.FINISHED:
+            if course.status == CourseStatus.FINISHED and not historical:
                 raise SubmissionScopeError("The course is finished")
             user = self._get(session, models.User, rms_id=push.rms_user_id)
             enrollment = self._get_user_on_course(session, user.username, course, for_update=True)
@@ -803,6 +804,38 @@ class DataBaseApi(StorageApi):
             except Exception:
                 session.rollback()
                 raise
+
+    def store_historical_submission(self, run_id: int, result: HistoricalResult) -> int:
+        """Write provider-confirmed historical evidence without changing the gradebook."""
+        with self._session_create() as session, session.begin():
+            run, push, enrollment = session.execute(
+                select(models.SubmissionRun, models.SubmissionPush, models.UserOnCourse)
+                .join(models.SubmissionPush, models.SubmissionRun.push_id == models.SubmissionPush.id)
+                .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+                .where(models.SubmissionRun.id == run_id)
+                .with_for_update(of=models.SubmissionRun)
+            ).one()
+            if not push.event_id.startswith("historical:") or result.task_name not in run.tasks:
+                raise SubmissionScopeError("The run is outside historical import scope")
+            task = self._get_task_by_name_and_course_id(session, result.task_name, enrollment.course_id)
+            archive_row = {
+                "run_id": run_id,
+                "task_id": task.id,
+                "user_on_course_id": enrollment.id,
+                "verdict": result.verdict,
+                "submit_time": result.submitted_at,
+                "score": result.reported_score,
+                "applied_score": result.applied_score,
+                "response_score": result.applied_score if result.applied_score is not None else 0,
+            }
+            row = session.query(models.Submission).filter_by(run_id=run_id, task_id=task.id).one_or_none()
+            if row is None:
+                row = models.Submission(**archive_row)
+                session.add(row)
+                session.flush()
+            elif any(getattr(row, field) != value for field, value in archive_row.items()):
+                raise SubmissionConflict("The historical attempt conflicts with an earlier import")
+            return row.id
 
     def get_course(
         self,
@@ -985,7 +1018,9 @@ class DataBaseApi(StorageApi):
             self._update(session, models.Course, defaults={"rms_settings_pending": False}, name=course_name)
             logger.info("Cleared RMS settings pending flag for course=%s", course_name)
 
-    def find_task(self, course_name: str, task_name: str) -> tuple[AppCourse, ManytaskGroupConfig, ManytaskTaskConfig]:
+    def find_task(
+        self, course_name: str, task_name: str, *, include_disabled: bool = False
+    ) -> tuple[AppCourse, ManytaskGroupConfig, ManytaskTaskConfig]:
         """Find task and its group by task name. Serialize result to Config objects.
 
         Raise TaskDisabledError if task or its group is disabled
@@ -1005,9 +1040,9 @@ class DataBaseApi(StorageApi):
                 logger.error("Task '%s' not found in course '%s'", task_name, course_name)
                 raise KeyError(f"Task {task_name} not found")
 
-            if not task.enabled:
+            if not include_disabled and not task.enabled:
                 raise TaskDisabledError(f"Task {task_name} is disabled")
-            if not task.group.enabled:
+            if not include_disabled and not task.group.enabled:
                 raise TaskDisabledError(f"Task {task_name} group {task.group.name} is disabled")
 
             group = task.group

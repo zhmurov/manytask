@@ -51,6 +51,7 @@ from pydantic import BaseModel
 from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
+from .submission_backfill import backfill_submissions
 from .submission_contract import SubmissionConflict, SubmissionScopeError
 from .utils.database import get_database_table_data
 from .utils.generic import (
@@ -64,6 +65,7 @@ from .utils.generic import (
 logger = logging.getLogger(__name__)
 bp = Blueprint("api", __name__, url_prefix="/api/<course_name>")
 namespace_bp = Blueprint("namespace_api", __name__, url_prefix="/api")
+bp.cli.add_command(backfill_submissions)
 
 
 def __get_course_or_not_found(storage_api: StorageApi, course_name: str) -> Course:
