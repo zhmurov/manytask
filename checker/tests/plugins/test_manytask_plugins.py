@@ -330,6 +330,13 @@ class TestManytaskPlugin:
         assert post.call_args.args[1]["score"] == "unavailable"
         assert "verdict: FAIL" in result.output
 
+    def test_report_rejects_unknown_verdict(self) -> None:
+        args = self.get_default_args_dict()
+        args["verdict"] = "UNKNOWN"
+
+        with pytest.raises(ValidationError, match="verdict"):
+            ManytaskPlugin.Args(**args)
+
     def test_verbose(self, mocker: MockFixture) -> None:
         args_dict = self.get_default_full_args_dict()
         expected_files = {"files": "good"}
