@@ -764,6 +764,15 @@ class DataBaseApi(StorageApi):
             ).one_or_none()
             return self._registered_push(*row) if row is not None else None
 
+    def list_submission_provider_runs(self, push_id: int) -> list[str]:
+        with self._session_create() as session:
+            query = (
+                select(models.SubmissionRun.provider_run_id)
+                .where(models.SubmissionRun.push_id == push_id)
+                .order_by(models.SubmissionRun.id)
+            )
+            return list(session.scalars(query))
+
     def finish_submission_run(
         self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
     ) -> datetime:

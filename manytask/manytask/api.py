@@ -54,7 +54,12 @@ from .gitlab_submissions import finish_gitlab_run, receive_gitlab_push, reconcil
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
 from .submission_auth import verify_submission_report_token
-from .sourcecraft_submissions import finish_sourcecraft_run, receive_sourcecraft_push, start_sourcecraft_run
+from .sourcecraft_submissions import (
+    finish_sourcecraft_run,
+    receive_sourcecraft_push,
+    reconcile_sourcecraft_deliveries,
+    start_sourcecraft_run,
+)
 from .submission_contract import ScopedSubmissionReport, SubmissionConflict, SubmissionScopeError
 from .utils.database import get_database_table_data
 from .utils.generic import (
@@ -69,6 +74,7 @@ logger = logging.getLogger(__name__)
 bp = Blueprint("api", __name__, url_prefix="/api/<course_name>")
 namespace_bp = Blueprint("namespace_api", __name__, url_prefix="/api")
 bp.cli.add_command(reconcile_gitlab_submissions)
+bp.cli.add_command(reconcile_sourcecraft_deliveries)
 
 
 def __get_course_or_not_found(storage_api: StorageApi, course_name: str) -> Course:

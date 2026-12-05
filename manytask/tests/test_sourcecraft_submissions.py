@@ -99,3 +99,25 @@ def test_private_sourcecraft_run_requires_the_signed_pusher() -> None:
     assert response.headers["Cache-Control"] == "no-store"
     assert set(response.json["task_credentials"]) == {"hello"}
     assert app.storage_api.start_submission_run.call_args.args[1].provider_run_id == "test-repo:12/private:9"
+
+
+def test_reconcile_accepts_only_retained_raw_signed_sourcecraft_events() -> None:
+    import base64
+    from io import BytesIO
+
+    import click
+
+    from manytask.sourcecraft_submissions import _read_retained_sourcecraft_deliveries
+
+    body = json.dumps(_push(), indent=2).encode()
+    envelope = {
+        "event": "repository.push",
+        "event_id": "test-event",
+        "body_base64": base64.b64encode(body).decode(),
+        "signature": hmac.new(SECRET.encode(), body, "sha256").hexdigest(),
+    }
+    received = list(_read_retained_sourcecraft_deliveries(BytesIO(json.dumps(envelope).encode()), "course", SECRET))
+    assert received == [parse_sourcecraft_push(_push(), "test-event", "course")]
+    envelope["body_base64"] = base64.b64encode(body + b"\n").decode()
+    with pytest.raises(click.ClickException, match="line 1"):
+        list(_read_retained_sourcecraft_deliveries(BytesIO(json.dumps(envelope).encode()), "course", SECRET))

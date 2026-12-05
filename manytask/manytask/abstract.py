@@ -239,6 +239,9 @@ class StorageApi(ABC):
     def find_registered_push(self, provider: str, event_id: str) -> RegisteredPush | None: ...
 
     @abstractmethod
+    def list_submission_provider_runs(self, push_id: int) -> list[str]: ...
+
+    @abstractmethod
     def finish_submission_run(
         self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
     ) -> datetime: ...
