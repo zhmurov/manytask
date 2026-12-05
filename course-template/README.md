@@ -269,6 +269,47 @@ configuration version and checksum directly from the private commit and prints
 an ID derived from the manifest contents. Retain the manifest in teacher-only
 release storage along with access to those Git objects and that image digest.
 
+## Preview and resume an existing release
+
+Use `release.py` from the private repository with a checker version that
+supports `checker export --timestamp`. The digest-pinned base image used by
+`stage-image` needs the same checker support and the course toolchains.
+Authenticate Docker for the registry and configure Git credentials for the
+assignment clone through its credential helper.
+
+1. Choose one `TASK_CUTOFF` and an exact private commit for both preparation
+   steps. Run `release.py stage-image --private-ref "$PRIVATE_SHA"
+   --task-cutoff "$TASK_CUTOFF" --base-image "$BASE_IMAGE_AT_DIGEST"
+   --image-repository "$GRADE_IMAGE_REPOSITORY"`. This builds and tests the
+   reference image and pushes a staging tag. It does not change the live tag.
+2. Run `release.py stage-public --private-ref "$PRIVATE_SHA"
+   --task-cutoff "$TASK_CUTOFF" --provider gitlab --public-repo ./assignment-clone
+   --public-base origin/main`. Use `--provider sourcecraft` for SourceCraft.
+   Omit `--public-base` for the first publication to an empty branch. This
+   prepares a public commit in the assignment clone. It does not publish it.
+3. Record the two outputs in a manifest as described above, then preview.
+
+```bash
+python .manytask-release/release.py preview --manifest "$MANIFEST" \
+  --public-repo ./assignment-clone --public-branch main \
+  --api-base "https://manytask.example.org/api/your-course" --image-tag "$LIVE_TAG"
+```
+
+The preview reconstructs the assignments at the saved selection time, verifies
+the grading image labels, runs the reference tests without networking, and prints
+the public diff and release ID. Review both before publication. Use the live
+tag configured by the student workflows, such as `latest` or `grade`.
+
+For publication, run the same command with `apply` instead of `preview` and
+`--confirm "$RELEASE_ID"`. Export `MANYTASK_TOKEN` from the course's secret
+storage first. Skopeo promotes the exact image digest to the live tag using its
+registry credentials. Non-force Git pushes protect the public branch, and
+Manytask receives the byte-for-byte course config at the saved private commit.
+The steps are checkpointed in `.manytask-release-state/`. If interrupted, use
+the same manifest, target options, and directory to retry. Keep that directory
+in teacher-only storage. Complete a pending release before applying another
+release to the same targets.
+
 ---
 
 ## License
