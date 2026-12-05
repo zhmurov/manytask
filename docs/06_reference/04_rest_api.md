@@ -14,7 +14,7 @@ However, you can implement your own checker just use the Manytask api. Note that
 | GET    | `/api/<course_name>/score`                | get student's score                               | `task`, `username`, `user_id` (deprecated)                                | -                                                                                                                     | `user_id`, `username`, `task`, `score`                               |
 | POST   | `/api/<course_name>/update_config`        | update course to sent `config`                    | \*config yaml file\* (see examples)                                       | -                                                                                                                     | -                                                                    |
 | GET    | `/api/<course_name>/ping`                 | validate course-token without side effects        | -                                                                         | -                                                                                                                     | `course`, `ok`                                                       |
-| GET    | `/api/<course_name>/is_admin`             | check whether RMS user is a course admin          | `rms_username` (query string, RMS/GitLab login)                           | -                                                                                                                     | `rms_username`, `is_admin`                                           |
+| GET    | `/api/<course_name>/is_admin`             | check whether RMS user is a course admin          | `rms_username` or `rms_id` (query string)                           | -                                                                                                                     | `rms_username`, `is_admin`                                           |
 | GET    | `/api/<course_name>/deadlines`            | machine-readable list of tasks with deadlines     | -                                                                         | -                                                                                                                     | `course`, `tasks` (list of `{task_name, group, deadline, score, is_bonus, is_large}`) |
 
 The `/report` form accepts `OK` and `FAIL` verdicts. An omitted verdict defaults to `OK`.
@@ -66,14 +66,35 @@ the scoped credentials and records the terminal run at
 `infrastructure_error`; include `failure_stage` when known. A coordinator can finish
 after a failed or canceled job even when it receives no task result.
 
-### SourceCraft push notifications
+Launch the protected coordinator with
+`python -m manytask.gitlab_coordinator COURSE RUN_REQUEST.json`.
+Set `MANYTASK_COORDINATOR_URL` to the Manytask HTTPS origin, and set
+`MANYTASK_GRADING_SCHEDULER_URL` and `MANYTASK_GRADING_SCHEDULER_TOKEN` to a
+separate trusted scheduler. The coordinator uses the existing reporter token only
+with Manytask. It polls the archive before scheduling, refreshes the scoped
+credentials after grading, and sends the terminal outcome even when grading
+fails or the coordinator receives a cancellation signal.
 
-Point a SourceCraft `repository.push` webhook at `POST /api/<course_name>/submissions/sourcecraft/push`. Use a signing key configured in `MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET` and a separate read credential in `MANYTASK_SOURCECRAFT_SUBMISSION_READ_TOKEN`. Manytask verifies the signed request, repository ID, and enrolled pusher before capturing the exact SHA. The response includes `push_id` and `archive_state`. Tag updates and branch deletions return 204.
+The scheduler receives `POST /runs` with the checked repository ID, full revision,
+selected tasks and version metadata. It returns a job `id` and must honor the
+`Idempotency-Key`. Its `GET /runs/<id>` reports `queued`, `running` or `finished`.
+A finished response includes the same revision, a terminal outcome, an optional
+failed stage and task results with `task`, `verdict` and numeric `score` for OK.
+Its `POST /runs/<id>/cancel` cancels a running job. Only the trusted scheduler
+assembles this response after isolated execution. Provision its checkout and
+artifact validation separately and keep the coordinator credentials outside the
+grading environment.
+
 Use `flask api reconcile-gitlab-submissions COURSE PROJECT_ID HOOK_ID` to compare confirmed
 GitLab deliveries with the submission journal and archive checksum. It prints one JSON record
 per event. Add `--apply` to register missing pushes and recover missing or corrupted snapshots
 with their original event IDs. GitLab's recent webhook history limits the events available
 to this command. A historical CI import covers older records where provenance is available.
+
+### SourceCraft push notifications
+
+Point a SourceCraft `repository.push` webhook at `POST /api/<course_name>/submissions/sourcecraft/push`. Use a signing key configured in `MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET` and a separate read credential in `MANYTASK_SOURCECRAFT_SUBMISSION_READ_TOKEN`. Manytask verifies the signed request, repository ID, and enrolled pusher before capturing the exact SHA. The response includes `push_id` and `archive_state`. Tag updates and branch deletions return 204.
+
 
 ### SourceCraft private grading
 
