@@ -111,16 +111,20 @@ def _store_signup_user(
 
 
 def _restore_existing_user_session(app: CustomFlask, stored_user: StoredUser) -> ResponseReturnValue:
-    # The RMS-native username may differ from the authentication login on SourceCraft.
-    try:
-        rms_username = app.rms_api.get_rms_user_by_id(stored_user.rms_id).username
-    except RmsApiException as e:
-        logger.warning(
-            "Failed to resolve RMS user for rms_id=%s (%s); falling back to auth username",
-            stored_user.rms_id,
-            e,
-        )
-        rms_username = session["auth"]["username"]
+    if app.app_config.rms == "sourcecraft":
+        try:
+            rms_user = app.rms_api.get_rms_user_for_auth_login(session["auth"]["username"])
+        except RmsApiException:
+            return _sourcecraft_identity_conflict(app)
+        if rms_user.id != stored_user.rms_id:
+            return _sourcecraft_identity_conflict(app)
+        rms_username = rms_user.username
+    else:
+        try:
+            rms_username = app.rms_api.get_rms_user_by_id(stored_user.rms_id).username
+        except RmsApiException as e:
+            logger.warning("Failed to resolve RMS user for rms_id=%s (%s)", stored_user.rms_id, e)
+            rms_username = session["auth"]["username"]
     session.setdefault("rms", {}).update(
         set_rms_session(ClientProfile(rms_id=stored_user.rms_id, username=rms_username))
     )
@@ -128,6 +132,17 @@ def _restore_existing_user_session(app: CustomFlask, stored_user: StoredUser) ->
         set_manytask_session(user_id=stored_user.user_id, username=stored_user.username)
     )
     return redirect(url_for("root.index"))
+
+
+def _sourcecraft_identity_conflict(app: CustomFlask) -> ResponseReturnValue:
+    session.pop("rms", None)
+    session.pop("manytask", None)
+    return render_template(
+        app.signup_finish_template,
+        course_favicon=app.favicon,
+        manytask_version=app.manytask_version,
+        error_message="Could not verify the SourceCraft account linked to this Yandex ID. Please contact support.",
+    ), HTTPStatus.CONFLICT
 
 
 @root_bp.get("/healthcheck")
@@ -423,8 +438,7 @@ def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
         )
 
     try:
-        # TODO: we still expect that username is same in auth and rms, need to find a way to untangle them (issue #880)
-        rms_user: RmsUser = app.rms_api.get_rms_user_by_username(session["auth"]["username"])
+        rms_user: RmsUser = app.rms_api.get_rms_user_for_auth_login(session["auth"]["username"])
     except RmsApiException as e:
         logger.error(f"Failed to get RMS user: {e}")
         if app.app_config.rms == "sourcecraft":
