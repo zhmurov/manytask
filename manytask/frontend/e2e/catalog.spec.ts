@@ -17,6 +17,8 @@ for (const variant of ['jinja', 'gravity'] as const) {
       await page.getByRole('button', {name: 'Table view'}).click();
       const search = page.getByPlaceholder('Search courses...').filter({visible: true});
       await search.pressSequentially('акщтеутв');
+      // Chromium inserts non-US characters without keyup in Playwright. The Jinja listener uses keyup.
+      await search.press('End');
       await expect(page.getByRole('link', {name: 'frontend'})).toBeVisible();
       await expect(page.getByRole('link', {name: 'algorithms'})).toBeHidden();
       await page.getByRole('button', {name: 'Clear'}).click();
