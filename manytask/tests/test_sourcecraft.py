@@ -443,3 +443,22 @@ def test_course_group_rejects_another_organization(sourcecraft_api: SourceCraftA
         assert sourcecraft_api.create_namespace_group("School", "school") == int(organization_id)
         with pytest.raises(RmsApiException, match="different SourceCraft organization"):
             sourcecraft_api.create_course_group(199998888333337777, "Python", "python")
+
+
+def test_retry_private_sourcecraft_repo_requires_provisioning_marker(sourcecraft_api: SourceCraftApi) -> None:
+    from unittest.mock import call
+
+    responses = [
+        _make_response(HTTPStatus.CONFLICT, {"error_code": "SlugIsNotAvailable"}),
+        _make_response(
+            HTTPStatus.OK, {"id": "private", "visibility": "private", "description": "Manytask course creation op-1"}
+        ),
+    ]
+    method_args = ("course", "course-private", "course-public", "course-st", "Python")
+    with patch.object(sourcecraft_api, "_request", side_effect=responses) as request:
+        sourcecraft_api.create_private_repo(*method_args, provisioning_id="op-1")
+    assert request.call_args_list[-1] == call("GET", f"repos/{TEST_ORG}/course-private")
+    assert request.call_args_list[0].kwargs["json"]["visibility"] == "private"
+    with patch.object(sourcecraft_api, "_request", side_effect=responses):
+        with pytest.raises(RmsApiException, match="another resource"):
+            sourcecraft_api.create_private_repo(*method_args, provisioning_id="op-2")

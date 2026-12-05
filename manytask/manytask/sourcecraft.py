@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import logging
 import time
 from collections.abc import Iterator
@@ -7,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import quote, urlsplit
 
 import grpc
 import httpx
@@ -141,7 +143,9 @@ class SourceCraftApi(RmsApi):
         create_readme: bool = False,
         default_branch: str = "main",
         template_id: int | None = None,
-    ) -> None:
+        *,
+        description: str | None = None,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": repo_slug,
             "slug": repo_slug,
@@ -151,13 +155,16 @@ class SourceCraftApi(RmsApi):
                 "default_branch": default_branch,
             },
         }
+        if description is not None:
+            payload["description"] = description
         if template_id is not None:
             payload["templating_options"] = {
                 "template_id": template_id,
             }
         response = self._request("POST", f"orgs/{self._org_slug}/repos", json=payload)
         if response.status_code == HTTPStatus.CREATED:
-            return
+            created: dict[str, Any] = response.json()
+            return created
         data = response.json()
         # Match the semantic error rather than assuming slug conflicts use HTTP
         # 409. A reserved or inaccessible slug is not proof that our repo exists.
@@ -166,7 +173,8 @@ class SourceCraftApi(RmsApi):
                 existing_repo = self._get_repo(repo_slug)
                 if existing_repo.status_code == HTTPStatus.OK:
                     logger.info(f"Repo {repo_slug} already exists, skipping creation")
-                    return
+                    existing: dict[str, Any] = existing_repo.json()
+                    return existing
         raise RmsApiException(f"Failed to create repo (HTTP {response.status_code}): {data}")
 
     def _update_repo(
@@ -284,23 +292,66 @@ class SourceCraftApi(RmsApi):
         *,
         provisioning_id: str | None = None,
     ) -> None:
-        raise RmsApiException("Private course repository creation is not supported on SourceCraft")
+        if (
+            not provisioning_id
+            or template_language is not None
+            or not repo_path.startswith(f"{course_group}-")
+            or repo_path in {public_repo, students_group}
+            or repo_path.startswith(f"{students_group}-")
+            or normalize_string(repo_path) != repo_path
+        ):
+            raise RmsApiException("SourceCraft requires a dedicated private repository slug under the course prefix")
+        marker = f"Manytask course creation {provisioning_id}"
+        repository = self._create_repo(repo_path, "private", create_readme=True, description=marker)
+        if repository.get("visibility") != "private" or repository.get("description") != marker:
+            raise RmsApiException("The private repository slug is already in use by another resource")
 
     def verify_private_course_repository(
         self, repository_address: str, course_group: str, parent_group_id: int | None, rms_user_id: str
     ) -> CourseRepository:
-        raise RmsApiException("Attaching existing private course repositories is not supported on SourceCraft")
+        organization_id = self.create_course_group(parent_group_id, course_group, course_group)
+        address = urlsplit(repository_address)
+        if address.scheme or address.netloc:
+            base = urlsplit(self._base_url)
+            if (address.scheme, address.netloc) != (base.scheme, base.netloc):
+                raise RmsApiException("Use a repository URL from the configured SourceCraft instance")
+        if address.query or address.fragment:
+            raise RmsApiException("Use a SourceCraft repository URL without a ref or query")
+        path = address.path.strip("/").removeprefix(f"{self._org_slug}/").removesuffix(".git")
+        if not path.startswith(f"{course_group}-") or normalize_string(path) != path:
+            raise RmsApiException("The private repository must belong to the selected SourceCraft course prefix")
+        response = self._get_repo(path)
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("Could not verify the SourceCraft private repository")
+        repo = response.json()
+        if repo.get("visibility") != "private" or repo.get("organization", {}).get("id") != str(organization_id):
+            raise RmsApiException("The repository must be private and in the configured SourceCraft organization")
+        repository = self.course_repository(path, repo["id"])
+        roles = self._list(f"repos/id:{quote(repository.id, safe='')}/roles", "subject_roles")
+        if not any(
+            row.get("subject") == {"type": "user", "id": rms_user_id} and row.get("role") in {"maintainer", "admin"}
+            for row in roles
+        ):
+            raise RmsApiException("The teacher must have a direct maintainer or admin role in the private repository")
+        return repository
 
-    def create_students_group(
-        self,
-        course_students_group: str,
-        parent_group_id: int | None = None,
-    ) -> None:
-        """Do nothing.
+    def course_repository(self, path: str, resource_id: str) -> CourseRepository:
+        return CourseRepository(resource_id, f"{self._org_slug}/{path}", f"{self._base_url}/{self._org_slug}/{path}")
 
-        :param course_students_group: UNUSED
-        """
-        logger.info("Will skip students group creation, SourceCraft doesn't have user groups yet")
+    def provisioning_resource_id(self, path: str, *, is_group: bool) -> str | None:
+        if is_group:
+            return str(self._organization_id())
+        response = self._get_repo(path)
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return None
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("Could not verify a SourceCraft provisioning resource")
+        identifier = response.json().get("id")
+        return identifier if isinstance(identifier, str) and identifier else None
+
+    def create_students_group(self, course_students_group: str, parent_group_id: int | None = None) -> None:
+        # Student repositories use a slug prefix in the already verified organization.
+        self.create_course_group(parent_group_id, course_students_group, course_students_group)
 
     def configure_course_manytask_token(
         self,
@@ -311,7 +362,38 @@ class SourceCraftApi(RmsApi):
         *,
         resume: bool = False,
     ) -> None:
-        """SourceCraft course CI variables are not managed by this adapter."""
+        if private_repo is None:
+            return
+        if private_repo.startswith("id:"):
+            repository_id = quote(private_repo.removeprefix("id:"), safe="")
+            response = self._request("GET", f"repos/id:{repository_id}")
+        else:
+            response = self._get_repo(private_repo)
+        if response.status_code != HTTPStatus.OK or response.json().get("visibility") != "private":
+            raise RmsApiException("The SourceCraft grading secret requires a verified private repository")
+        repository = response.json()
+        if repository.get("organization", {}).get("id") != str(self._organization_id()):
+            raise RmsApiException("The private grading repository belongs to another organization")
+        repository_id = quote(repository["id"], safe="")
+        encoded = base64.b64encode(token.encode()).decode()
+        response = self._request("PUT", f"repos/id:{repository_id}/secrets/MANYTASK_TOKEN", json={"value": encoded})
+        if response.status_code != HTTPStatus.ACCEPTED:
+            raise RmsApiException(
+                f"Could not configure the private SourceCraft grading secret (HTTP {response.status_code})"
+            )
+        operation = response.json()
+        for _attempt in range(10):
+            if operation.get("status") == "success":
+                return
+            if operation.get("status") not in {"scheduled", "in_progress"} or not operation.get("operation_id"):
+                break
+            time.sleep(0.5)
+            operation_id = quote(operation["operation_id"], safe="")
+            response = self._request("GET", f"operations/secrets/id:{operation_id}")
+            if response.status_code != HTTPStatus.OK:
+                break
+            operation = response.json()
+        raise RmsApiException("The SourceCraft grading secret setup did not complete")
 
     def check_project_exists(
         self,

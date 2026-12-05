@@ -65,8 +65,8 @@ instance_admin_bp = Blueprint("instance_admin", __name__, url_prefix="/instance_
 def _private_repo_form_error(
     rms: str, repo_path: str, course_group: str, public_repo: str, use_template: bool, language: str
 ) -> str | None:
-    if rms != "gitlab":
-        return "Private repository creation is only available for GitLab"
+    if rms == "sourcecraft":
+        return _sourcecraft_private_repo_form_error(repo_path, course_group, public_repo, use_template)
     if not course_group or not repo_path.startswith(f"{course_group}/"):
         return "Private repository must be inside the course group"
     if repo_path == public_repo:
@@ -76,6 +76,20 @@ def _private_repo_form_error(
         return "Private repository path must contain valid names relative to the course group"
     if use_template and language not in {"python", "cpp", "bash", "go", "rust"}:
         return "Select a supported programming language"
+    return None
+
+
+def _sourcecraft_private_repo_form_error(
+    repo_path: str, course_group: str, public_repo: str, use_template: bool
+) -> str | None:
+    if use_template:
+        return "SourceCraft private repositories start with a README. Publish the course template after setup."
+    if (
+        repo_path == public_repo
+        or not repo_path.startswith(f"{course_group}-")
+        or normalize_string(repo_path) != repo_path
+    ):
+        return "Choose a separate private repository slug under the SourceCraft course prefix"
     return None
 
 
@@ -102,6 +116,14 @@ def _resolve_private_course_binding(
         return None
     if create_private_repo:
         raise RmsApiException("Choose either an existing private repository or creation from scratch")
+    if app.app_config.rms == "sourcecraft":
+        private_repo = app.rms_api.verify_private_course_repository(
+            address, course_slug, parent_id, session["rms"]["rms_id"]
+        )
+        slug = private_repo.path.rsplit("/", 1)[-1]
+        if slug in {public_repo, students_group} or slug.startswith(f"{students_group}-"):
+            raise RmsApiException("Select a private repository separate from the public and student repositories")
+        return private_repo
     course_group = public_repo.rpartition("/")[0]
     if app.app_config.rms != "gitlab" or course_group.rsplit("/", 1)[-1] != course_slug:
         raise RmsApiException("Select an existing private repository under the selected GitLab course group")
@@ -123,6 +145,18 @@ def _new_course_provisioning(
     private_repo_path: str | None,
     template_language: str | None,
 ) -> CourseProvisioning:
+    if app.app_config.rms == "sourcecraft":
+        slugs = (course_slug, settings.gitlab_course_public_repo, settings.gitlab_course_students_group)
+        if (
+            any(not slug or normalize_string(slug) != slug for slug in slugs)
+            or not all(slug.startswith(f"{course_slug}-") for slug in slugs[1:])
+            or slugs[1] == slugs[2]
+            or slugs[1].startswith(f"{slugs[2]}-")
+        ):
+            raise RmsApiException("The SourceCraft repository slugs must be separate and use the same course prefix")
+        return CourseProvisioning(
+            parent_group_id, course_slug, private_repo_path, template_language, uuid4().hex, provider="sourcecraft"
+        )
     namespace = app.rms_api.get_group_path_by_id(parent_group_id) if parent_group_id is not None else None
     if parent_group_id is not None and not namespace:
         raise RmsApiException("The selected namespace group could not be verified")
@@ -152,7 +186,7 @@ def _finish_course_creation(
     template_language: str | None,
 ) -> ResponseReturnValue:
     try:
-        if app.app_config.rms == "gitlab":
+        if app.app_config.rms in {"gitlab", "sourcecraft"}:
             settings.provisioning = _new_course_provisioning(
                 app, settings, parent_group_id, course_slug, private_repo_path, template_language
             )
@@ -854,7 +888,10 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
         template_language = request.form.get("template_language", "").strip()
 
         # Both repository fields contain full paths; the RMS receives the private path relative to the course group.
-        gitlab_course_group_full_path = "/".join(gitlab_course_public_repo.split("/")[:-1])
+        is_sourcecraft = app.app_config.rms == "sourcecraft"
+        gitlab_course_group_full_path = (
+            gitlab_course_group if is_sourcecraft else "/".join(gitlab_course_public_repo.split("/")[:-1])
+        )
         if create_private_repo:
             private_repo_error = _private_repo_form_error(
                 app.app_config.rms,
@@ -907,7 +944,7 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
                         f"{app.app_config.gitlab_oauth_url}/{gitlab_course_group_full_path}/{private_repo_path}"
                     )
                 }
-                if create_private_repo
+                if create_private_repo and not is_sourcecraft
                 else {}
             ),
         )
