@@ -13,6 +13,7 @@ from .submission_contract import (
     ProviderPush,
     RunRegistration,
     SubmissionArchive,
+    SubmissionHistoryRow,
     SubmissionReceipt,
 )
 
@@ -225,6 +226,16 @@ class StorageApi(ABC):
     def store_submission_archive(
         self, push_id: int, state: ArchiveState, archive: ArchiveObject | None = None
     ) -> SubmissionArchive: ...
+
+    @abstractmethod
+    def list_submission_history(
+        self, course_name: str, username: str, task_name: str, *, before_id: int | None, limit: int
+    ) -> list[SubmissionHistoryRow]: ...
+
+    @abstractmethod
+    def get_task_submission_archive(
+        self, course_name: str, username: str, task_name: str, submission_id: int
+    ) -> SubmissionArchive | None: ...
 
     @abstractmethod
     def create_course(

@@ -14,7 +14,7 @@ from pydantic import AnyUrl
 from sqlalchemy import Row, Select, and_, create_engine, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
-from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
+from sqlalchemy.orm import Session, defer, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
 
 from . import models
@@ -54,6 +54,7 @@ from .submission_contract import (
     RunRegistration,
     SubmissionArchive,
     SubmissionConflict,
+    SubmissionHistoryRow,
     SubmissionReceipt,
     SubmissionScopeError,
 )
@@ -803,6 +804,64 @@ class DataBaseApi(StorageApi):
             except Exception:
                 session.rollback()
                 raise
+
+    @staticmethod
+    def _submission_history_query(
+        course_name: str,
+        username: str,
+        task_name: str,
+    ) -> Select[tuple[models.Submission, models.SubmissionRun, models.SubmissionPush]]:
+        return (
+            select(models.Submission, models.SubmissionRun, models.SubmissionPush)
+            .join(models.UserOnCourse, models.Submission.user_on_course_id == models.UserOnCourse.id)
+            .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+            .join(models.User, models.UserOnCourse.user_id == models.User.id)
+            .join(models.Task, models.Submission.task_id == models.Task.id)
+            .outerjoin(models.SubmissionRun, models.Submission.run_id == models.SubmissionRun.id)
+            .outerjoin(
+                models.SubmissionPush,
+                and_(
+                    models.SubmissionRun.push_id == models.SubmissionPush.id,
+                    models.SubmissionPush.user_on_course_id == models.Submission.user_on_course_id,
+                ),
+            )
+            .where(models.Course.name == course_name, models.User.username == username, models.Task.name == task_name)
+        )
+
+    def list_submission_history(
+        self, course_name: str, username: str, task_name: str, *, before_id: int | None, limit: int
+    ) -> list[SubmissionHistoryRow]:
+        query = self._submission_history_query(course_name, username, task_name)
+        query = query.options(defer(models.SubmissionPush.archive_manifest))
+        if before_id is not None:
+            query = query.where(models.Submission.id < before_id)
+        query = query.order_by(models.Submission.id.desc()).limit(limit)
+        with self._session_create() as session:
+            return [
+                SubmissionHistoryRow(
+                    submission.id,
+                    submission.verdict,
+                    submission.submit_time,
+                    submission.received_at,
+                    submission.score,
+                    submission.applied_score,
+                    push.revision_sha if push else None,
+                    run.run_url if run else None,
+                    ArchiveState(push.archive_state) if push else None,
+                    failure_stage=getattr(run, "failure_stage", None),
+                    outcome=getattr(run, "outcome", None),
+                    completed_at=getattr(run, "completed_at", None),
+                )
+                for submission, run, push in session.execute(query)
+            ]
+
+    def get_task_submission_archive(
+        self, course_name: str, username: str, task_name: str, submission_id: int
+    ) -> SubmissionArchive | None:
+        query = self._submission_history_query(course_name, username, task_name)
+        with self._session_create() as session:
+            found = session.execute(query.where(models.Submission.id == submission_id)).one_or_none()
+            return self._submission_archive(found[2]) if found and found[2] else None
 
     def get_course(
         self,
