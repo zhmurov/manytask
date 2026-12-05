@@ -47,6 +47,35 @@ def test_reject_modified_body_before_api_reads(monkeypatch: pytest.MonkeyPatch) 
     assert response.status_code == HTTPStatus.FORBIDDEN
 
 
+def test_reject_signed_push_from_revoked_student(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from manytask.sourcecraft import SourceCraftApi
+
+    app = Flask(__name__)
+    app.submission_archive = object()
+    app.storage_api = MagicMock()
+    app.storage_api.get_stored_user_by_rms_id.return_value = SimpleNamespace(username="student")
+    app.storage_api.student_repository_access.return_value = ("test-repo", True)
+    app.rms_api = MagicMock(spec=SourceCraftApi)
+    app.add_url_rule("/push", view_func=lambda: receive_sourcecraft_push(app, "course"), methods=["POST"])
+    monkeypatch.setenv("MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setenv("MANYTASK_SOURCECRAFT_SUBMISSION_READ_TOKEN", "test-read-token")
+    body = json.dumps(_push()).encode()
+    signature = hmac.new(SECRET.encode(), body, "sha256").hexdigest()
+    response = app.test_client().post(
+        "/push",
+        data=body,
+        content_type="application/json",
+        headers={"X-Src-Signature": signature, "X-Src-Event": "repository.push", "X-Src-Event-ID": "test-event"},
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    app.storage_api.student_repository_access.assert_called_once_with("course", "student")
+    app.storage_api.register_submission_push.assert_not_called()
+
+
 def test_private_sourcecraft_run_requires_the_signed_pusher() -> None:
     from types import SimpleNamespace
     from unittest.mock import MagicMock

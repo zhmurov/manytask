@@ -61,3 +61,27 @@ As a student developer, attempt a direct push and force push. Both must fail. Op
 
 - [SourceCraft branch policy setup](https://sourcecraft.dev/portal/docs/en/sourcecraft/operations/branch-policies)
 - [SourceCraft pricing](https://sourcecraft.dev/portal/docs/ru/sourcecraft/pricing)
+
+## Shared acceptance scenario
+
+Deploy GitLab and SourceCraft using the same Manytask, checker and MR reviewer revisions. Use the same mixed course reference and enable the Python, C++, Bash, Go and Rust profiles on both installations. Give each operator the role stated below. Repeat the submission and review steps for every profile.
+
+1. As a namespace administrator, create the course and configure its private grader, then set the default branch and publish the first release as a teacher. Record the private and public repository IDs, release SHA, visibility and CI reference.
+2. As a student, enroll, accept any invitation, and make the first local checkout. Verify that private tests and reference solutions are absent. Push one failing solution and one passing solution. As a teacher, compare the scores, failure stage, links, event IDs, and stored revisions against the actual grading runs.
+3. Stop the student runner and repeat the [push delivery and revision capture](#push-delivery-and-revision-capture) procedure. Record event IDs and SHA-256 checksums. Download a snapshot as the student and a course administrator; verify a different student cannot download it.
+4. As a teacher, publish the second release. The student's normal Git update must deliver it without unrelated history. Demonstrate that enrolled users and grades stay linked through the update. Roll back using the teacher publication workflow and verify the resulting revision.
+5. Create a pull request from the student solution. Use the reviewer to check changed files and CI status, publish a review result, and apply reviewer labels. Attempt a score command from the student and another from the teacher. Replay the teacher command and verify the same grade without a duplicate score.
+6. Revoke repository access and confirm that the verified student account loses access. Retry a failed access change and restore access. Finish the course and confirm that a new report is refused while the historical snapshots remain available.
+7. Compare retained signed deliveries with the history and archive. Repair a deliberately missing archive when the original revision is still available. Keep a distinct result for missing or unretained deliveries.
+
+Capture a result in every cell. Each result references the provider course, release and push IDs, exact revision, run URL, archive checksum, and reviewer comment ID. For blocked cells also record the provider's limitation or missing setup.
+
+| Profile | GitLab | SourceCraft |
+| --- | --- | --- |
+| Python | Pending same-revision run | Requires a disposable organization |
+| C++ | Pending same-revision run | Requires a disposable organization |
+| Bash | Pending same-revision run | Requires a disposable organization |
+| Go | Pending same-revision run | Requires a disposable organization |
+| Rust | Pending same-revision run | Requires a disposable organization |
+
+Run `make test-e2e` from the web component for the GitLab lifecycle fixture when its disposable stack is provisioned. The fixture evidence covers its project and workflow only. Use the same acceptance steps against the SourceCraft test organization, including live branch enforcement and secret and result-artifact isolation. Keep all pending cells open until their provider evidence is available.
