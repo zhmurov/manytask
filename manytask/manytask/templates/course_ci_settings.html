@@ -4,7 +4,7 @@
         <dt class="col-sm-4">Private repository</dt>
         <dd class="col-sm-8">
             {% if course.private_repo %}
-                <code>{{ course.private_repo.url }}</code>
+                <code>{{ course.private_repo.url }}</code> <span class="text-success">Verified repository</span>
             {% elif course.links.get("Private repository") %}
                 <code>{{ course.links["Private repository"] }}</code>
             {% else %}

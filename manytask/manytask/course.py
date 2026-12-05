@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -56,6 +56,21 @@ def resolve_effective_protected_branches(
             allow_force_push=True,
         )
     ]
+
+
+class CourseSetupStep(StrEnum):
+    REPOSITORIES = "repositories"
+    RUNNER = "runner"
+    IMAGE = "image"
+    REFERENCE = "reference"
+    FIRST_SUBMISSION = "first_submission"
+
+
+@dataclass(frozen=True)
+class CourseSetupProgress:
+    confirmed: frozenset[CourseSetupStep]
+    configuration_has_tasks: bool
+    has_recorded_score: bool
 
 
 @dataclass(frozen=True)

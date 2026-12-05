@@ -25,7 +25,7 @@ from manytask.abstract import (
 from manytask.api import bp as api_bp
 from manytask.api import namespace_bp
 from manytask.config import ManytaskGroupConfig, ManytaskTaskConfig
-from manytask.course import Course, CourseStatus, ProtectedBranchSettings
+from manytask.course import Course, CourseSetupProgress, CourseSetupStep, CourseStatus, ProtectedBranchSettings
 from manytask.database import CourseNotEmptyError, UserIdentityConflictError
 from manytask.local_config import LocalConfig
 from manytask.mock_auth import MockAuthApi
@@ -1700,3 +1700,30 @@ def test_course_ci_settings_show_course_values_and_secret_locations(app, mock_gi
     assert f"/api/{TEST_COURSE_NAME}/report" in content
     assert "MANYTASK_TOKEN" in content
     assert course.token not in content
+
+
+def test_course_setup_distinguishes_teacher_confirmation_and_observed_tasks(app, mock_gitlab_oauth) -> None:
+    app.oauth = mock_gitlab_oauth
+    app.storage_api.stored_user.instance_admin = True
+    app.storage_api.course_admin = True
+    CSRFProtect(app)
+    app.config["WTF_CSRF_ENABLED"] = False
+    progress = CourseSetupProgress(frozenset({CourseSetupStep.RUNNER}), True, False)
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "get_course_setup_progress", return_value=progress, create=True),
+        patch.object(app.storage_api, "set_course_setup_confirmation", create=True) as confirm,
+        patch("manytask.web.validate_csrf"),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        route = f"/instance_admin/courses/{TEST_COURSE_NAME}/setup"
+        response = client.get(route)
+        assert response.status_code == HTTPStatus.OK
+        assert b"Confirmed by a teacher" in response.data
+        assert b"Automatically verified: Manytask has tasks" in response.data
+        response = client.post(route, data={"step": "first_submission", "confirmed": "yes"})
+        assert response.status_code == HTTPStatus.FOUND
+        confirm.assert_called_once_with(TEST_COURSE_NAME, CourseSetupStep.FIRST_SUBMISSION, True)
+        assert (
+            client.post(route, data={"step": "configuration", "confirmed": "yes"}).status_code == HTTPStatus.BAD_REQUEST
+        )
