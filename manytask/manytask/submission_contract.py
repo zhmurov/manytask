@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
 
+from .verdict import SubmissionVerdict
+
 _MAX_COMPONENT_LENGTH = 255
 _MAX_URL_LENGTH = 2048
 
@@ -73,7 +75,7 @@ class RunRegistration:
 class SubmissionReceipt:
     score: int
     submit_time: datetime
-    verdict: str
+    verdict: SubmissionVerdict
     inserted: bool = True
 
 
