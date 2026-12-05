@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from app.hosting.anchor import has_anchor, make_anchor_marker
 from app.hosting.models import Comment, FileChange, MergeRequest, PipelineState, PipelineStatus
 
 _RUN_STATES: dict[str, PipelineState] = {
@@ -158,3 +160,51 @@ class SourceCraftReader:
             if str(comment.id) == str(since_id):
                 return comments[index + 1 :]
         return comments
+
+
+class SourceCraftAdapter(SourceCraftReader):
+    async def post_or_update_comment(
+        self,
+        mr: MergeRequest,
+        anchor_tag: str,
+        body: str,
+        *,
+        only_from_author: str | None = None,
+    ) -> Comment:
+        actor = await self._request("GET", "user")
+        if only_from_author is not None and actor["username"] != only_from_author:
+            raise ValueError("SourceCraft reviewer credential does not belong to the configured bot")
+        anchored_body = f"{make_anchor_marker(anchor_tag)}\n{body}"
+        async for item in self._published_comments(mr):
+            if item["author"]["id"] == actor["id"] and has_anchor(item["body"], anchor_tag):
+                if item["body"] == anchored_body:
+                    return _comment(item)
+                changed = await self._request(
+                    "PATCH", f"pull_comments/id:{_quoted(item['id'])}", json={"body": anchored_body}
+                )
+                return _comment(changed)
+        created = await self._request(
+            "POST", f"{_pull_path(mr)}/comments", json={"body": anchored_body, "publish": True}
+        )
+        return _comment(created)
+
+    async def _change_labels(self, mr: MergeRequest, labels: list[str], *, add: bool) -> MergeRequest:
+        path = f"repos/id:{_quoted(mr.project_id)}/labels"
+        available = {item["name"]: item["id"] async for item in self._pages(path, "items")}
+        requested = tuple(dict.fromkeys(labels))
+        if add:
+            for label in requested:
+                if label not in available:
+                    created = await self._request("POST", path, json={"name": label})
+                    available[label] = created["id"]
+        label_ids = [available[label] for label in requested if label in available]
+        if not label_ids:
+            return mr
+        response = await self._request("POST" if add else "DELETE", f"{_pull_path(mr)}/labels", json={"ids": label_ids})
+        return replace(mr, labels=tuple(item["name"] for item in response.get("labels", ())))
+
+    async def add_labels(self, mr: MergeRequest, labels: list[str]) -> MergeRequest:
+        return await self._change_labels(mr, labels, add=True)
+
+    async def remove_labels(self, mr: MergeRequest, labels: list[str]) -> MergeRequest:
+        return await self._change_labels(mr, labels, add=False)
