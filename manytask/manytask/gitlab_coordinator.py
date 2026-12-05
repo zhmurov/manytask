@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from .gitlab_submissions import GitLabRunRequest
 from .submission_contract import RunCompletion, RunOutcome
+from .verdict import SubmissionVerdict
 
 _HTTP_TIMEOUT = 10
 _ARCHIVE_WAIT_SECONDS = 120
@@ -51,7 +52,7 @@ class ScheduledJob(BaseModel):
 class TaskResult(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     task: str
-    verdict: Literal["OK", "FAIL"]
+    verdict: SubmissionVerdict
     score: int | FiniteFloat | None = None
 
 
@@ -186,12 +187,12 @@ class GitLabCoordinator:
             raise CoordinatorError("The grading response contains duplicate or unexpected tasks")
         missing = expected.difference(tasks)
         if result.outcome is RunOutcome.SUCCESS and (
-            missing or any(report.verdict != "OK" for report in result.results)
+            missing or any(report.verdict is not SubmissionVerdict.OK for report in result.results)
         ):
             raise CoordinatorError("The grading response omitted successful task results")
-        if any(report.verdict == "OK" and report.score is None for report in result.results):
+        if any(report.verdict is SubmissionVerdict.OK and report.score is None for report in result.results):
             raise CoordinatorError("A successful grading result must include a score")
-        return [*result.results, *(TaskResult(task=task, verdict="FAIL") for task in sorted(missing))]
+        return [*result.results, *(TaskResult(task=task, verdict=SubmissionVerdict.FAIL) for task in sorted(missing))]
 
     def _report_tasks(self, run: StartedRun, reports: list[TaskResult]) -> None:
         # Fetch a fresh credential after grading, which may take longer than its lifetime.
@@ -202,7 +203,12 @@ class GitLabCoordinator:
             credential = refreshed.task_credentials.get(report.task)
             if not credential:
                 raise CoordinatorError("Manytask did not issue a credential for a registered task")
-            data = {"contract_version": "1", "run_id": str(run.run_id), "task": report.task, "verdict": report.verdict}
+            data = {
+                "contract_version": "1",
+                "run_id": str(run.run_id),
+                "task": report.task,
+                "verdict": report.verdict.value,
+            }
             if report.score is not None:
                 data["score"] = str(report.score)
             response = _request(
@@ -235,7 +241,7 @@ class GitLabCoordinator:
         return RunCompletion(outcome, "grader"), self._failed_tasks(), None
 
     def _failed_tasks(self) -> list[TaskResult]:
-        return [TaskResult(task=task, verdict="FAIL") for task in sorted(set(self.request.tasks))]
+        return [TaskResult(task=task, verdict=SubmissionVerdict.FAIL) for task in sorted(set(self.request.tasks))]
 
     def execute(self) -> RunOutcome:
         run = self._start_run()

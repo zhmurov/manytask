@@ -73,6 +73,7 @@ from .submission_contract import (
     SubmissionScopeError,
 )
 from .utils.generic import calculate_percent
+from .verdict import SubmissionVerdict
 
 ModelType = TypeVar("ModelType", bound=models.Base)
 
@@ -842,10 +843,12 @@ class DataBaseApi(StorageApi):
         previous = session.scalar(select(models.Submission).filter_by(run_id=run.id, task_id=task.id))
         if previous is None:
             return None
-        if previous.verdict != submission.verdict or previous.score != submission.score:
+        if previous.verdict != submission.verdict.value or previous.score != submission.score:
             raise SubmissionConflict("A different result was already accepted for this run and task")
         assert previous.response_score is not None
-        return SubmissionReceipt(previous.response_score, previous.submit_time, previous.verdict, inserted=False)
+        return SubmissionReceipt(
+            previous.response_score, previous.submit_time, SubmissionVerdict(previous.verdict), inserted=False
+        )
 
     def store_submission(
         self,
@@ -867,7 +870,7 @@ class DataBaseApi(StorageApi):
                 retry = self._find_submission_retry(session, user_on_course.id, task, submission)
                 if retry is not None:
                     return retry
-                if submission.verdict == "OK":
+                if submission.verdict is SubmissionVerdict.OK:
                     if update_fn is None:
                         raise ValueError("OK submissions require a score update function")
                     grade = self._get_or_create_sfu_grade(session, user_on_course.id, task.id)
@@ -883,9 +886,9 @@ class DataBaseApi(StorageApi):
                     models.Submission(
                         user_on_course_id=user_on_course.id,
                         task_id=task.id,
-                        verdict=submission.verdict,
+                        verdict=submission.verdict.value,
                         score=submission.score,
-                        applied_score=final_score if submission.verdict == "OK" else None,
+                        applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
                         submit_time=submission.submit_time,
                         run_id=submission.run_id,
                         response_score=final_score if submission.run_id is not None else None,
@@ -939,7 +942,7 @@ class DataBaseApi(StorageApi):
             return [
                 SubmissionHistoryRow(
                     submission.id,
-                    submission.verdict,
+                    SubmissionVerdict(submission.verdict),
                     submission.submit_time,
                     submission.received_at,
                     submission.score,
