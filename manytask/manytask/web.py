@@ -31,7 +31,15 @@ from .auth import (
     valid_manytask_session,
     valid_rms_session,
 )
-from .course import Course, CourseConfig, CourseProvisioning, CourseRepository, CourseStatus, get_current_time
+from .course import (
+    Course,
+    CourseConfig,
+    CourseProvisioning,
+    CourseRepository,
+    CourseSetupStep,
+    CourseStatus,
+    get_current_time,
+)
 from .course_provisioning import provision_course_step
 from .database import (
     UNBOUND_INSTANCE_ADMIN_AUTH_ID,
@@ -950,6 +958,31 @@ def resume_course_creation(course_name: str) -> ResponseReturnValue:
             return "The current provider cannot resume this GitLab course.", HTTPStatus.CONFLICT
         return _run_course_provisioning(app, course_name)
     return render_template("resume_course_creation.html", course=course, paused=request.args.get("paused") == "1")
+
+
+@instance_admin_bp.route("/courses/<course_name>/setup", methods=["GET", "POST"])
+@requires_course_admin
+def course_setup(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    course = app.storage_api.get_course(course_name)
+    if course is None:
+        abort(HTTPStatus.NOT_FOUND)
+    if course.provisioning is not None:
+        return redirect(url_for("instance_admin.resume_course_creation", course_name=course_name))
+    if request.method == "POST":
+        try:
+            validate_csrf(request.form.get("csrf_token"))
+            step = CourseSetupStep(request.form.get("step", ""))
+        except (ValidationError, ValueError):
+            abort(HTTPStatus.BAD_REQUEST)
+        confirmed = request.form.get("confirmed")
+        if confirmed not in {"yes", "no"}:
+            abort(HTTPStatus.BAD_REQUEST)
+        app.storage_api.set_course_setup_confirmation(course_name, step, confirmed == "yes")
+        return redirect(url_for("instance_admin.course_setup", course_name=course_name))
+    return render_template(
+        "course_setup.html", course=course, progress=app.storage_api.get_course_setup_progress(course_name)
+    )
 
 
 @instance_admin_bp.route("/courses/<course_name>/edit", methods=["GET", "POST"])

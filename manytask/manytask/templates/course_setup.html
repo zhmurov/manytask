@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Course setup{% endblock %}
+
+{% macro teacher_step(key, title, detail) %}
+<li class="list-group-item">
+    <strong>{{ title }}</strong>
+    <p class="mb-2">{{ detail }}</p>
+    <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="step" value="{{ key }}">
+        {% if key in progress.confirmed %}
+            <span class="text-success me-2">Confirmed by a teacher</span>
+            <button type="submit" class="btn btn-sm btn-outline-secondary" name="confirmed" value="no">Clear confirmation</button>
+        {% else %}
+            <button type="submit" class="btn btn-sm btn-outline-primary" name="confirmed" value="yes">Confirm this step</button>
+        {% endif %}
+    </form>
+</li>
+{% endmacro %}
+
+{% block body %}
+<div class="container mt-4 mb-4">
+    <h2>Set up {{ course.course_name }}</h2>
+    <p>
+        <a href="{{ url_for('instance_admin.edit_course', course_name=course.course_name) }}#course-ci-settings">Course CI settings</a>
+        · <a href="https://manytask.org/03_teachers/09_private_repo_with_agent.html">Private repository guide</a>
+    </p>
+    <ol class="list-group list-group-numbered">
+        {{ teacher_step('repositories', 'Verify the repositories', 'Open the private and public repositories and confirm that the student repository group or prefix belongs to this course.') }}
+        {{ teacher_step('runner', 'Configure the runner and registry', 'Check that the release jobs can build and push the grading image and that the grading runner can pull it.') }}
+        {{ teacher_step('image', 'Build the grading image', 'Stage the grading image and public assignments from the same private commit and record their immutable references.') }}
+        {{ teacher_step('reference', 'Check the reference solution', 'Preview the release, check the reference test result and public diff, then apply the release.') }}
+        <li class="list-group-item">
+            <strong>Check the course configuration</strong>
+            <p class="mb-0">
+            {% if progress.configuration_has_tasks %}
+                <span class="text-success">Automatically verified: Manytask has tasks from the course configuration.</span>
+            {% else %}
+                Waiting for a configuration with at least one task.
+            {% endif %}
+            </p>
+        </li>
+        {{ teacher_step('first_submission', 'Verify the first student submission', 'Have a student open their repository and submit an assignment. Check the pipeline result and score for that submission before confirming.') }}
+    </ol>
+    {% if progress.has_recorded_score %}
+        <p class="mt-3">Automatically observed: this course has a recorded task score.</p>
+    {% endif %}
+    <a class="btn btn-secondary mt-3" href="{{ url_for('course.course_page', course_name=course.course_name) }}">Open the course</a>
+</div>
+{% endblock %}
