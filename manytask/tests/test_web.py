@@ -194,6 +194,9 @@ def app(mock_storage_api):
 @pytest.fixture
 def mock_storage_api(mock_course):  # noqa: C901
     class MockStorageApi(MockStorageApiBase):
+        def student_repository_access(self, course_name: str, username: str) -> tuple[str | None, bool]:
+            return None, False
+
         @staticmethod
         def get_all_courses_names_with_statuses():
             return [("test_course_names", CourseStatus.CREATED)]
@@ -1685,3 +1688,15 @@ def test_sourcecraft_pending_invitation_still_shows_course_instructions(app, moc
     assert response.status_code == HTTPStatus.OK
     assert b"SourceCraft" in response.data
     assert b"invitation" in response.data
+
+
+def test_revoked_sourcecraft_student_cannot_open_course(app, mock_gitlab_oauth) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    app.app_config.rms = "sourcecraft"
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "student_repository_access", return_value=("repo-id", True)),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        assert client.get(f"/{TEST_COURSE_NAME}/").status_code == HTTPStatus.FORBIDDEN

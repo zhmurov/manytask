@@ -257,6 +257,14 @@ class StorageApi(ABC):
     def check_user_on_course(self, course_name: str, username: str) -> bool: ...
 
     @abstractmethod
+    def student_repository_access(self, course_name: str, username: str) -> tuple[str | None, bool]: ...
+
+    @abstractmethod
+    def set_student_repository_access(
+        self, course_name: str, username: str, repository_id: str, apply_role: Callable[[], None], *, revoked: bool
+    ) -> None: ...
+
+    @abstractmethod
     def update_or_create_user(
         self, username: str, first_name: str, last_name: str, rms_id: str, auth_id: int
     ) -> None: ...

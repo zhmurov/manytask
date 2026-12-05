@@ -51,6 +51,7 @@ from pydantic import BaseModel
 from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
+from .sourcecraft import SourceCraftApi
 from .utils.database import get_database_table_data
 from .utils.generic import (
     check_course_creation_namespace_permission,
@@ -2014,3 +2015,45 @@ def assign_program_manager(course_name: str, validated_data: AssignProgramManage
         role=ROLE_PROGRAM_MANAGER,
     )
     return jsonify(response.model_dump()), HTTPStatus.CREATED
+
+
+class StudentRepositoryAccessRequest(BaseModel):
+    revoked: bool
+
+
+@bp.patch("/student-repository/<int:user_id>/access")
+@requires_auth
+@requires_json_validation(StudentRepositoryAccessRequest)
+def set_student_repository_access(
+    course_name: str, user_id: int, validated_data: StudentRepositoryAccessRequest
+) -> ResponseReturnValue:
+    denied = _check_course_admin_access(course_name)
+    if denied is not None:
+        return denied
+    app: CustomFlask = current_app  # type: ignore
+    rms = app.rms_api
+    if not isinstance(rms, SourceCraftApi):
+        abort(HTTPStatus.NOT_IMPLEMENTED, "This operation manages SourceCraft repository roles")
+    course = __get_course_or_not_found(app.storage_api, course_name)
+    user = app.storage_api.get_stored_user_by_db_id(user_id)
+    if user is None or not app.storage_api.check_user_on_course(course_name, user.username):
+        abort(HTTPStatus.NOT_FOUND, "Student is not enrolled in this course")
+    expected_id, _ = app.storage_api.student_repository_access(course_name, user.username)
+    revoke = validated_data.revoked
+    try:
+        profile = rms.get_rms_user_by_id(user.rms_id)
+        if profile.id != user.rms_id:
+            raise RmsApiException("The provider profile no longer matches the enrolled user")
+        repository_id, _ = rms.student_repository_for_role(profile, course.gitlab_course_students_group, expected_id)
+        app.storage_api.set_student_repository_access(
+            course_name,
+            user.username,
+            repository_id,
+            lambda: rms.change_student_repository_role(repository_id, profile.id, revoke=revoke),
+            revoked=revoke,
+        )
+    except RmsApiException:
+        abort(HTTPStatus.BAD_GATEWAY, "Could not synchronize the SourceCraft role. Retry the same request.")
+    except (ValueError, NoResultFound):
+        abort(HTTPStatus.CONFLICT, "The student's repository binding changed")
+    return "", HTTPStatus.NO_CONTENT
