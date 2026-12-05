@@ -494,3 +494,10 @@ def test_existing_student_slug_must_be_verified(sourcecraft_api: SourceCraftApi)
                 rms_user, TEST_STUDENTS_GROUP, TEST_PUBLIC_REPO, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
             )
     assert request.call_count == len(responses)
+
+
+def test_copy_history_normalizes_documented_sourcecraft_clone_url(sourcecraft_api: SourceCraftApi) -> None:
+    raw_url = f"https://git@git.sourcecraft.dev/{TEST_ORG}/student.git"
+    assert sourcecraft_api._git_https_url({"slug": "student", "clone_url": {"https": raw_url}}) == raw_url.replace(
+        "git@", "", 1
+    )
