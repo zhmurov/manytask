@@ -6,13 +6,13 @@ from unittest.mock import patch
 import pytest
 from flask_wtf import CSRFProtect
 
-from tests import test_web
+from tests import web_fixtures
 from tests.constants import TEST_COURSE_NAME
 from tests.helpers import build_test_session, set_session
 
-app = test_web.app
-mock_course = test_web.mock_course
-mock_storage_api = test_web.mock_storage_api
+app = web_fixtures.app
+mock_course = web_fixtures.mock_course
+mock_storage_api = web_fixtures.mock_storage_api
 
 
 @pytest.mark.parametrize("duplicate_name", [True, False])
