@@ -1,6 +1,6 @@
 ---
 name: manytask-private-repo
-description: Prepare or maintain a Manytask private course repository. Use for new course contents from course-template, adding or editing existing tasks and deadlines, previewing course changes, and configuring GitLab or SourceCraft CI. Preserve the course's files and history.
+description: Prepare or maintain a Manytask private course repository. Use for new course contents from course-template, adding or editing existing tasks and deadlines, previewing changes, updating the template, releasing or rolling back a course, and configuring GitLab or SourceCraft CI. Preserve the course's files and history.
 ---
 
 # Prepare and maintain a Manytask private repository
@@ -19,6 +19,10 @@ For an existing course, read [Maintain tasks and deadlines](references/update-co
 before editing. Use the existing configuration and provider settings as inputs.
 When the request concerns only a task or deadline, proceed without the
 integration questionnaire.
+
+For a template update, release, rollback, or new cohort, read
+[Maintain a course release](references/release.md). Prepare and review local
+artifacts before requesting permission for a provider write.
 
 ## Recognize the request
 
