@@ -42,6 +42,7 @@ COURSE_TEMPLATE_ROOT_FILES = (
     ".gitignore",
     ".gitlab-ci.yml",
     ".manytask.yml",
+    ".manytask-release/manifest.py",
     ".releaser-ci.yml",
     "README.md",
     "base.docker",

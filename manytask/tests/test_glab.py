@@ -353,7 +353,8 @@ def test_create_private_repo_from_template_selects_language(gitlab, mock_gitlab_
     actions = target.commits.create.call_args.args[0]["actions"]
     paths = {action["file_path"] for action in actions}
     assert f"{language}/.group.yml" in paths
-    assert {path.split("/", 1)[0] for path in paths if "/" in path} == {language}
+    assert ".manytask-release/manifest.py" in paths
+    assert {path.split("/", 1)[0] for path in paths if "/" in path} == {language, ".manytask-release"}
     config = next(action["content"] for action in actions if action["file_path"] == ".manytask.yml")
     settings = yaml.safe_load(config)
     assert settings["settings"]["course_name"] == "example"
