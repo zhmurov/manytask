@@ -245,6 +245,32 @@ For several tasks sharing one folder, use `.tasks.yml` with a nonempty `tasks` m
 
 ---
 
+## Record a release
+
+Use the same JSON manifest for GitLab and SourceCraft. Record the private
+checkout used for the build, the task selection time, the exact grading image
+digest returned by the registry and the commit published to the assignment
+repository. Run the recorder with the Python environment that has the checker
+installed.
+
+```bash
+python .manytask-release/manifest.py \
+  --provider gitlab \
+  --private-ref "$PRIVATE_SHA" \
+  --public-repo ./assignment-clone --public-ref "$PUBLIC_SHA" \
+  --task-cutoff "$TASK_CUTOFF" --grade-image "$IMAGE_AT_DIGEST" \
+  --output .manytask-release-state/my-release.json
+```
+
+Set `--provider sourcecraft` for SourceCraft. Use the UTC timestamp used at
+export, even if the image is pushed later, and a registry reference of the
+form `registry.example.org/course/grader@sha256:…`. The recorder reads the
+configuration version and checksum directly from the private commit and prints
+an ID derived from the manifest contents. Retain the manifest in teacher-only
+release storage along with access to those Git objects and that image digest.
+
+---
+
 ## License
 
 See the upstream [manytask](https://github.com/manytask/manytask) repository.

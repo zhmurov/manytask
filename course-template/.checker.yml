@@ -16,6 +16,8 @@ structure:
     - "*.pem"
     - "*.key"
     - "deploy.sh"
+    - ".manytask-release"
+    - ".manytask-release-state"
     - "export"
     - ".idea"
     - ".vscode"
