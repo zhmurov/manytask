@@ -13,7 +13,7 @@ async function measure(path, ready) {
     await context.request.get('/__fixture/session/teacher');
     const start = performance.now();
     await page.goto(path, {waitUntil: 'load'});
-    await page.locator(ready).first().waitFor();
+    await page.locator(ready).filter({visible: true}).first().waitFor();
     await page.evaluate(() => document.fonts.ready);
     samples.push({
       readyMs: Math.round(performance.now() - start),
