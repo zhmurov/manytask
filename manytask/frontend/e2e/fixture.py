@@ -139,10 +139,20 @@ class Storage:
         pass
 
     def get_effective_grade(self, _course: str, username: str) -> int | None:
-        return self.students[username].final_grade
+        row = self.students[username]
+        return row.final_grade_override if row.final_grade_override is not None else (row.final_grade or 0)
 
-    def is_grade_overridden(self, _course: str, _username: str) -> bool:
-        return False
+    def is_grade_overridden(self, _course: str, username: str) -> bool:
+        return self.students[username].final_grade_override is not None
+
+    def get_stored_user_by_username(self, username: str) -> StudentCourseScores:
+        return self.students[username]
+
+    def override_grade(self, _course: str, username: str, grade: int) -> None:
+        self.students[username].final_grade_override = grade
+
+    def clear_grade_override(self, _course: str, username: str) -> None:
+        self.students[username].final_grade_override = None
 
 
 def create_fixture() -> CustomFlask:

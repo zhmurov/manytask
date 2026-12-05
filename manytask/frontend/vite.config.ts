@@ -8,6 +8,6 @@ export default defineConfig({
     outDir: '../manytask/static/dist',
     manifest: true,
     emptyOutDir: true,
-    rollupOptions: {input: 'src/main.tsx'},
+    rollupOptions: {input: ['src/main.tsx', 'src/grades.tsx']},
   },
 });

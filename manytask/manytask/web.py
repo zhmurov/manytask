@@ -14,6 +14,7 @@ from wtforms import ValidationError
 from manytask.abstract import RmsApiException, RmsUser, StoredUser
 
 from .abstract import ClientProfile
+from .api import clear_grade_override, override_grade, update_comment, update_database
 from .auth import (
     handle_oauth_callback,
     has_course_repository_access,
@@ -651,8 +652,14 @@ def show_database(course_name: str) -> ResponseReturnValue:
     scores = storage_api.get_scores(course.course_name, student_username)
     bonus_score = storage_api.get_bonus_score(course.course_name, student_username)
 
+    assets = (
+        gravity_assets("src/grades.tsx")
+        if _gravity_gradebook_enabled(course_name) and request.args.get("view") != "legacy"
+        else None
+    )
     return render_template(
-        "database.html",
+        "database_gravity.html" if assets else "database.html",
+        gravity_gradebook=assets,
         course_name=course.course_name,
         course_status=course.status,
         scores=scores,
@@ -670,6 +677,26 @@ def show_database(course_name: str) -> ResponseReturnValue:
         courses=courses,
         has_role=has_role,
     )
+
+
+def _gravity_gradebook_enabled(course_name: str) -> bool:
+    return current_app.config.get("GRAVITY_GRADEBOOK") == course_name
+
+
+@course_bp.post("/database/gravity/<any(score, comment, grade, clear_grade):action>")
+@requires_course_access
+def gravity_gradebook_write(course_name: str, action: str) -> ResponseReturnValue:
+    if not _gravity_gradebook_enabled(course_name):
+        abort(HTTPStatus.NOT_FOUND)
+    if "Authorization" in request.headers:
+        abort(HTTPStatus.BAD_REQUEST)
+    handler = {
+        "score": update_database,
+        "comment": update_comment,
+        "grade": override_grade,
+        "clear_grade": clear_grade_override,
+    }[action]
+    return handler(course_name=course_name)
 
 
 @instance_admin_bp.route("/courses/new", methods=["GET", "POST"])
