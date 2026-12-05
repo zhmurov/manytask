@@ -335,8 +335,31 @@ class SourceCraftApi(RmsApi):
             raise RmsApiException("The teacher must have a direct maintainer or admin role in the private repository")
         return repository
 
-    def course_repository(self, path: str, resource_id: str) -> CourseRepository:
-        return CourseRepository(resource_id, f"{self._org_slug}/{path}", f"{self._base_url}/{self._org_slug}/{path}")
+    def course_repository(self, path: str, resource_id: str, *, provisioning_id: str | None = None) -> CourseRepository:
+        canonical_path = f"{self._org_slug}/{path}"
+        return CourseRepository(resource_id, canonical_path, f"{self._base_url}/{canonical_path}", provisioning_id)
+
+    def delete_owned_course_repository(self, repository: CourseRepository) -> None:
+        if repository.provisioning_id is None:
+            raise RmsApiException("The private repository is linked to the course without being owned by Manytask")
+        identifier = quote(repository.id, safe="")
+        response = self._request("GET", f"repos/id:{identifier}")
+        if response.status_code == HTTPStatus.NOT_FOUND:
+            return
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("Could not verify the private SourceCraft repository")
+        repo = response.json()
+        if (
+            repo.get("id") != repository.id
+            or repo.get("visibility") != "private"
+            or repo.get("organization", {}).get("slug") != self._org_slug
+            or f"{self._org_slug}/{repo.get('slug')}" != repository.path
+            or repo.get("description") != f"Manytask course creation {repository.provisioning_id}"
+        ):
+            raise RmsApiException("Manytask cannot prove that the private repository belongs to this course")
+        response = self._request("DELETE", f"repos/id:{identifier}")
+        if response.status_code not in {HTTPStatus.NO_CONTENT, HTTPStatus.NOT_FOUND}:
+            raise RmsApiException(f"Failed to remove owned SourceCraft repository (HTTP {response.status_code})")
 
     def provisioning_resource_id(self, path: str, *, is_group: bool) -> str | None:
         if is_group:

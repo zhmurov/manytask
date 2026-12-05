@@ -37,3 +37,9 @@ For SourceCraft, read the organization's quotas via `GET /orgs/{org_slug}/quotas
 - [SourceCraft pricing](https://sourcecraft.dev/portal/docs/ru/sourcecraft/pricing)
 - [GitLab webhook events](https://docs.gitlab.com/user/project/integrations/webhook_events/)
 - [GitLab quotas](https://docs.gitlab.com/user/storage_usage_quotas/)
+
+## SourceCraft course closure
+
+Archive the course from its management page. Manytask moves the course to Finished and preserves grades, historical submission snapshots and repository access. The published SourceCraft REST schema has no repository archive operation. SourceCraft repositories remain available under their existing roles until explicitly changed.
+
+The course page offers a separate permanent action for a private repository created by Manytask. Confirm its full path. The provider ID, organization, private visibility and original provisioning marker must still match. Course shutdown preserves the organization, public and student repositories, and any externally linked private repository. A repository created before ownership was recorded needs independent verification by its administrators.

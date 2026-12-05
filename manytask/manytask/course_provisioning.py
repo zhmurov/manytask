@@ -59,7 +59,7 @@ def provision_course_step(rms: RmsApi, course: Course) -> CourseProvisioning | N
         raise RmsApiException(f"The {next_step} could not be verified at the reserved path")
 
     if next_step == "private repository" and isinstance(rms, SourceCraftApi):
-        course.private_repo = rms.course_repository(path, resource_id)
+        course.private_repo = rms.course_repository(path, resource_id, provisioning_id=plan.operation_id)
     return replace(plan, resources={**plan.resources, next_step: resource_id})
 
 
