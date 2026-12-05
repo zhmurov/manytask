@@ -37,6 +37,7 @@ from .database import (
     CourseNotEmptyError,
     UserIdentityConflictError,
 )
+from .gravity import gravity_assets
 from .main import CustomFlask
 from .utils.flask import check_if_current_user_is_instance_admin, get_courses, has_role
 from .utils.generic import (
@@ -152,6 +153,7 @@ def index() -> ResponseReturnValue:
 
     return render_template(
         "courses.html",
+        gravity_catalog=gravity_assets("src/main.tsx") if app.config.get("GRAVITY_CATALOG") else None,
         course_favicon=app.favicon,
         manytask_version=app.manytask_version,
         courses=courses,

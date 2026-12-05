@@ -1,6 +1,8 @@
 import {chromium} from '@playwright/test';
 
-const browser = await chromium.launch({channel: process.env.MANYTASK_BROWSER_CHANNEL || undefined});
+const browser = process.env.MANYTASK_BROWSER_WS
+  ? await chromium.connect(process.env.MANYTASK_BROWSER_WS, {exposeNetwork: '<loopback>'})
+  : await chromium.launch({channel: process.env.MANYTASK_BROWSER_CHANNEL || undefined});
 const baseURL = process.env.MANYTASK_UI_BASE_URL || 'http://127.0.0.1:8187';
 
 async function measure(path, ready) {

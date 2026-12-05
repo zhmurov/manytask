@@ -716,6 +716,41 @@ def test_index_renders_list_and_table_views(app, mock_gitlab_oauth):
             assert "tabulator-theme.js" in body
 
 
+def test_gravity_catalog_uses_the_authenticated_route(app, mock_gitlab_oauth, tmp_path):
+    app.oauth = mock_gitlab_oauth
+    app.static_folder = str(tmp_path)
+    CSRFProtect(app)
+    dist = tmp_path / "dist"
+    (dist / ".vite").mkdir(parents=True)
+    (dist / "assets").mkdir()
+    (dist / ".vite/manifest.json").write_text(
+        '{"src/main.tsx":{"file":"assets/main-abcd.js","css":["assets/main-abcd.css"]}}'
+    )
+    (dist / "assets/main-abcd.js").touch()
+    (dist / "assets/main-abcd.css").touch()
+
+    with app.test_client() as client:
+        app.config["GRAVITY_CATALOG"] = True
+        assert client.get("/").status_code == HTTPStatus.FOUND
+        app.config["GRAVITY_CATALOG"] = False
+        with client.session_transaction() as sess:
+            sess.update(build_test_session(include_manytask=True))
+        assert b'id="gravity-catalog"' not in client.get("/").data
+
+        app.config["GRAVITY_CATALOG"] = True
+        body = client.get("/").data
+        assert b'id="gravity-catalog"' in body
+        assert b"/static/dist/assets/main-abcd.js" in body
+        assert b"/static/dist/assets/main-abcd.css" in body
+        assert b'id="coursesListView"' in body
+        assert b'"can_edit": true' not in body
+
+        (dist / "assets/main-abcd.js").unlink()
+        body = client.get("/").data
+        assert b'id="gravity-catalog"' not in body
+        assert b'id="coursesListView"' in body
+
+
 def test_courses_template_without_admin_namespaces(app):
     """An older route without namespace data can still render the course list."""
     with app.test_request_context():
