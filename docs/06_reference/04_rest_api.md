@@ -65,3 +65,9 @@ the scoped credentials and records the terminal run at
 `outcome` accepts `success`, `build_error`, `incorrect`, `timeout`, `canceled` or
 `infrastructure_error`; include `failure_stage` when known. A coordinator can finish
 after a failed or canceled job even when it receives no task result.
+
+Use `flask api reconcile-gitlab-submissions COURSE PROJECT_ID HOOK_ID` to compare confirmed
+GitLab deliveries with the submission journal and archive checksum. It prints one JSON record
+per event. Add `--apply` to register missing pushes and recover missing or corrupted snapshots
+with their original event IDs. GitLab's recent webhook history limits the events available
+to this command. A historical CI import covers older records where provenance is available.

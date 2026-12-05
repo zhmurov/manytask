@@ -24,6 +24,10 @@ class ArchiveError(Exception):
     """The snapshot could not be uploaded, fetched or verified."""
 
 
+class ArchiveIntegrityError(ArchiveError):
+    """The stored contents do not match the recorded metadata."""
+
+
 class ArchiveObjectMissing(ArchiveError):
     """The object is absent from the archive."""
 
@@ -58,7 +62,7 @@ class S3ArchiveStore:
             response = self._client.get_object(Bucket=self._bucket, Key=key)
             with response["Body"] as body:
                 if response["ContentLength"] > max_bytes:
-                    raise ArchiveError("Stored snapshot exceeds the verified size")
+                    raise ArchiveIntegrityError("Stored snapshot exceeds the verified size")
                 return body.read(max_bytes + 1)
         except ClientError as error:
             if error.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
@@ -90,7 +94,7 @@ def configured_archive() -> ArchiveStore | None:
 def read_archive(archive: ArchiveStore, metadata: ArchiveObject) -> bytes:
     content = archive.get(metadata.key, metadata.size)
     if len(content) != metadata.size or sha256(content).hexdigest() != metadata.sha256:
-        raise ArchiveError("Stored snapshot did not match the recorded size and checksum")
+        raise ArchiveIntegrityError("Stored snapshot did not match the recorded size and checksum")
     return content
 
 
