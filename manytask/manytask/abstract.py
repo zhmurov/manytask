@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 from authlib.integrations.flask_client import OAuth
 
@@ -224,6 +224,9 @@ class StorageApi(ABC):
 
     @abstractmethod
     def get_submission_archive(self, push_id: int) -> SubmissionArchive: ...
+
+    @abstractmethod
+    def iter_submission_archives(self, course_name: str) -> Iterator[tuple[str, SubmissionArchive]]: ...
 
     @abstractmethod
     def store_submission_archive(

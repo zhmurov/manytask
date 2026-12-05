@@ -27,6 +27,7 @@ from .submission_contract import (
     SubmissionConflict,
     SubmissionScopeError,
 )
+from .submission_policy import submission_writes_enabled
 
 
 class ReconciliationStatus(StrEnum):
@@ -37,6 +38,7 @@ class ReconciliationStatus(StrEnum):
     ARCHIVE_UNREADABLE = "archive_unreadable"
     REVISION_UNAVAILABLE = "revision_unavailable"
     TOO_LARGE = "too_large"
+    PAUSED = "paused"
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,9 @@ def reconcile_submissions(
     apply: bool = False,
 ) -> Iterator[ReconciliationResult]:
     for candidate in candidates:
+        if apply and not submission_writes_enabled(candidate.course_name):
+            yield ReconciliationResult(candidate.event_id, ReconciliationStatus.PAUSED)
+            continue
         recorded = storage.find_registered_push(candidate.provider, candidate.event_id)
         if recorded is None and apply:
             try:

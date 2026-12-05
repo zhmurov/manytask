@@ -17,7 +17,8 @@ from .revision_snapshot import (
     SnapshotLimitExceeded,
     package_revision,
 )
-from .submission_contract import ArchiveObject, ArchiveState, SubmissionArchive
+from .submission_contract import ArchiveObject, ArchiveState, SubmissionArchive, SubmissionScopeError
+from .submission_policy import submission_writes_enabled
 
 
 class ArchiveError(Exception):
@@ -109,6 +110,10 @@ def archive_submission(
     recorded = storage.get_submission_archive(push_id)
     if recorded.state is ArchiveState.READY:
         return recorded
+
+    course_name = storage.get_registered_push(push_id).course_name
+    if not submission_writes_enabled(course_name):
+        raise SubmissionScopeError("New submission history is paused for this course")
 
     try:
         snapshot = package_revision(repository, recorded.revision_sha, max_bytes=max_bytes)
