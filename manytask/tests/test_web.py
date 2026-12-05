@@ -25,7 +25,7 @@ from manytask.abstract import (
 from manytask.api import bp as api_bp
 from manytask.api import namespace_bp
 from manytask.config import ManytaskGroupConfig, ManytaskTaskConfig
-from manytask.course import Course, CourseStatus, ProtectedBranchSettings
+from manytask.course import Course, CourseProvisioning, CourseStatus, ProtectedBranchSettings
 from manytask.database import CourseNotEmptyError, UserIdentityConflictError
 from manytask.local_config import LocalConfig
 from manytask.mock_auth import MockAuthApi
@@ -1685,3 +1685,27 @@ def test_sourcecraft_pending_invitation_still_shows_course_instructions(app, moc
     assert response.status_code == HTTPStatus.OK
     assert b"SourceCraft" in response.data
     assert b"invitation" in response.data
+
+
+def test_sourcecraft_resume_uses_the_saved_provider(app, mock_gitlab_oauth) -> None:
+    app.oauth = mock_gitlab_oauth
+    app.storage_api.stored_user.instance_admin = True
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    course.provisioning = CourseProvisioning(None, TEST_COURSE_NAME, None, None, "operation", provider="sourcecraft")
+    app.storage_api.created_courses[TEST_COURSE_NAME] = course
+    CSRFProtect(app)
+    app.config["WTF_CSRF_ENABLED"] = False
+    with (
+        app.test_client() as client,
+        patch("manytask.web.validate_csrf"),
+        patch("manytask.web.provision_course_step", return_value=None) as provision,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        route = f"/instance_admin/courses/{TEST_COURSE_NAME}/resume"
+        assert client.post(route).status_code == HTTPStatus.CONFLICT
+        provision.assert_not_called()
+
+        app.app_config.rms = "sourcecraft"
+        assert client.post(route).location == f"/{TEST_COURSE_NAME}/"
+        provision.assert_called_once_with(app.rms_api, course)
+        assert course.provisioning is None

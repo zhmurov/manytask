@@ -983,8 +983,8 @@ def resume_course_creation(course_name: str) -> ResponseReturnValue:
             validate_csrf(request.form.get("csrf_token"))
         except ValidationError:
             abort(HTTPStatus.BAD_REQUEST)
-        if app.app_config.rms != "gitlab":
-            return "The current provider cannot resume this GitLab course.", HTTPStatus.CONFLICT
+        if app.app_config.rms != course.provisioning.provider:
+            return "The current provider does not match the saved course setup.", HTTPStatus.CONFLICT
         return _run_course_provisioning(app, course_name)
     return render_template("resume_course_creation.html", course=course, paused=request.args.get("paused") == "1")
 
