@@ -360,6 +360,7 @@ def test_create_private_repo_from_template_selects_language(gitlab, mock_gitlab_
     assert settings["settings"]["public_repo"] == TEST_GROUP_PUBLIC_NAME
     assert [group["group"] for group in settings["deadlines"]["schedule"]] == [language]
     if language == "python":
+        assert "python/linear_system/.tasks.yml" in paths
         shared_tasks = {
             task["task"]: task["url"] for task in settings["deadlines"]["schedule"][0]["tasks"] if "url" in task
         }
