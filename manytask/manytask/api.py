@@ -52,6 +52,7 @@ from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
 from .gitlab_submissions import receive_gitlab_push
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
+from .sourcecraft_submissions import receive_sourcecraft_push
 from .submission_contract import SubmissionConflict, SubmissionScopeError
 from .utils.database import get_database_table_data
 from .utils.generic import (
@@ -525,6 +526,12 @@ def _get_report_run_id() -> int | None:
 def submit_gitlab_push(course_name: str) -> ResponseReturnValue:
     app: CustomFlask = current_app  # type: ignore
     return receive_gitlab_push(app, course_name)
+
+
+@bp.post("/submissions/sourcecraft/push")
+def sourcecraft_push(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return receive_sourcecraft_push(app, course_name)
 
 
 @bp.post("/report")

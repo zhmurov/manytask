@@ -43,3 +43,7 @@ For GitLab push ingestion, register a Push Hook for the pilot course at
 The server resolves the project and enrollment, saves the GitLab event ID and push range,
 and fetches the exact commit into a temporary bare repository for archiving.
 Replaying the GitLab event retries an incomplete archive.
+
+### SourceCraft push notifications
+
+Point a SourceCraft `repository.push` webhook at `POST /api/<course_name>/submissions/sourcecraft/push`. Use a signing key configured in `MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET` and a separate read credential in `MANYTASK_SOURCECRAFT_SUBMISSION_READ_TOKEN`. Manytask verifies the signed request, repository ID, and enrolled pusher before capturing the exact SHA. The response includes `push_id` and `archive_state`. Tag updates and branch deletions return 204.
