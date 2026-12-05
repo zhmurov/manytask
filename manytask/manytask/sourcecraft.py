@@ -175,13 +175,13 @@ class SourceCraftApi(RmsApi):
         url = urlsplit(raw)
         if (
             url.scheme != "https"
-            or url.netloc != "git.sourcecraft.dev"
+            or url.netloc not in {"git.sourcecraft.dev", "git@git.sourcecraft.dev"}
             or url.path != f"/{self._org_slug}/{repo.get('slug')}.git"
             or url.query
             or url.fragment
         ):
             raise RmsApiException("SourceCraft supplied an unexpected repository clone URL")
-        return raw
+        return f"https://git.sourcecraft.dev{url.path}"
 
     def _git(self, *args: str, cwd: Path) -> None:
         credential = base64.b64encode(f"git:{self.iam_token}".encode()).decode()
