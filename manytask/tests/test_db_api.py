@@ -11,14 +11,17 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 from alembic import command
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from flask import session as flask_session
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UndefinedTable, UniqueViolation
 from sqlalchemy import event
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session
+from testcontainers.postgres import PostgresContainer
 
 from manytask.abstract import StudentCourseScores, TaskScore
 from manytask.api import bp as api_bp
@@ -1521,49 +1524,6 @@ def test_bad_requests(db_api_with_two_initialized_courses, session):
     assert_counts(session, users=1, user_on_course=0, grades=0)
 
 
-def test_auto_tables_creation(engine, alembic_cfg, postgres_container, first_course_config):
-    with engine.begin() as connection:
-        alembic_cfg.attributes["connection"] = connection
-        command.downgrade(alembic_cfg, "base")  # Base.metadata.drop_all(engine)
-
-    with pytest.raises(ProgrammingError) as exc_info:
-        db_api = DataBaseApi(
-            DatabaseConfig(
-                database_url=postgres_container.get_connection_url(),
-                instance_admin_username="admin",
-                apply_migrations=False,
-            )
-        )
-
-        with Session(engine) as session:
-            test_not_initialized_course(session, db_api, first_course_config)
-
-    assert isinstance(exc_info.value.orig, UndefinedTable)
-
-    db_api = DataBaseApi(db_config(postgres_container.get_connection_url()))  # apply_migrations=True
-
-    with Session(engine) as session:
-        test_not_initialized_course(session, db_api, first_course_config)
-
-
-def test_auto_database_migration(engine, alembic_cfg, postgres_container, first_course_config):
-    script = ScriptDirectory.from_config(alembic_cfg)
-    revisions = list(script.walk_revisions("base", "head"))
-    revisions.reverse()
-
-    with engine.begin() as connection:
-        alembic_cfg.attributes["connection"] = connection
-
-        for revision in revisions:
-            command.downgrade(alembic_cfg, "base")
-            command.upgrade(alembic_cfg, revision.revision)
-
-            db_api = DataBaseApi(db_config(postgres_container.get_connection_url()))
-
-            with Session(engine) as session:
-                test_not_initialized_course(session, db_api, first_course_config)
-
-
 def test_store_score_integrity_error(db_api_with_two_initialized_courses, session):
     user = make_user()
 
@@ -1643,33 +1603,6 @@ def test_store_get_stored_user_raises_exception_if_user_does_not_exist(db_api_wi
 def test_store_sync_user_on_course_raises_exception_if_user_does_not_exist(db_api_with_initialized_first_course):
     with pytest.raises(NoResultFound):
         db_api_with_initialized_first_course.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
-
-
-def test_apply_migrations_exceptions(db_api_with_two_initialized_courses, postgres_container):
-    with patch.object(command, "upgrade", side_effect=TestException()):
-        with pytest.raises(TestException):
-            db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
-
-    with patch.object(command, "upgrade", side_effect=IntegrityError(None, None, TestException())):
-        with pytest.raises(IntegrityError) as exc_info:
-            db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
-
-        assert isinstance(exc_info.value.orig, TestException)
-
-    with patch.object(command, "upgrade", side_effect=IntegrityError(None, None, UniqueViolation())):
-        db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
-
-    with patch.object(command, "upgrade", side_effect=ProgrammingError(None, None, TestException())):
-        with pytest.raises(ProgrammingError) as exc_info:
-            db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
-
-        assert isinstance(exc_info.value.orig, TestException)
-
-    with patch.object(command, "upgrade", side_effect=ProgrammingError(None, None, DuplicateColumn())):
-        db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
-
-    with patch.object(command, "upgrade", side_effect=DuplicateTable()):
-        db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
 
 
 def test_sync_and_get_admin_status_admin_update(db_api_with_two_initialized_courses, session):
@@ -2475,3 +2408,86 @@ def test_store_zero_score_does_not_mark_large_task_solved(db_api_with_initialize
 
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_5_0", _set_value(1))
     assert db_api.get_solved_tasks(FIRST_COURSE_NAME, TEST_USERNAME) == {"task_5_0"}
+
+
+class TestPostgresMigrations:
+    def test_auto_tables_creation(
+        self,
+        engine: Engine,
+        alembic_cfg: Config,
+        postgres_container: PostgresContainer,
+        first_course_config: CourseConfig,
+    ) -> None:
+        with engine.begin() as connection:
+            alembic_cfg.attributes["connection"] = connection
+            command.downgrade(alembic_cfg, "base")  # Base.metadata.drop_all(engine)
+
+        with pytest.raises(ProgrammingError) as exc_info:
+            db_api = DataBaseApi(
+                DatabaseConfig(
+                    database_url=postgres_container.get_connection_url(),
+                    instance_admin_username="admin",
+                    apply_migrations=False,
+                )
+            )
+
+            with Session(engine) as session:
+                test_not_initialized_course(session, db_api, first_course_config)
+
+        assert isinstance(exc_info.value.orig, UndefinedTable)
+
+        db_api = DataBaseApi(db_config(postgres_container.get_connection_url()))  # apply_migrations=True
+
+        with Session(engine) as session:
+            test_not_initialized_course(session, db_api, first_course_config)
+
+    def test_auto_database_migration(
+        self,
+        engine: Engine,
+        alembic_cfg: Config,
+        postgres_container: PostgresContainer,
+        first_course_config: CourseConfig,
+    ) -> None:
+        script = ScriptDirectory.from_config(alembic_cfg)
+        revisions = list(script.walk_revisions("base", "head"))
+        revisions.reverse()
+
+        with engine.begin() as connection:
+            alembic_cfg.attributes["connection"] = connection
+
+            for revision in revisions:
+                command.downgrade(alembic_cfg, "base")
+                command.upgrade(alembic_cfg, revision.revision)
+
+                db_api = DataBaseApi(db_config(postgres_container.get_connection_url()))
+
+                with Session(engine) as session:
+                    test_not_initialized_course(session, db_api, first_course_config)
+
+    def test_apply_migrations_exceptions(
+        self, db_api_with_two_initialized_courses: DataBaseApi, postgres_container: PostgresContainer
+    ) -> None:
+        with patch.object(command, "upgrade", side_effect=TestException()):
+            with pytest.raises(TestException):
+                db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
+
+        with patch.object(command, "upgrade", side_effect=IntegrityError(None, None, TestException())):
+            with pytest.raises(IntegrityError) as exc_info:
+                db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
+
+            assert isinstance(exc_info.value.orig, TestException)
+
+        with patch.object(command, "upgrade", side_effect=IntegrityError(None, None, UniqueViolation())):
+            db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
+
+        with patch.object(command, "upgrade", side_effect=ProgrammingError(None, None, TestException())):
+            with pytest.raises(ProgrammingError) as exc_info:
+                db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
+
+            assert isinstance(exc_info.value.orig, TestException)
+
+        with patch.object(command, "upgrade", side_effect=ProgrammingError(None, None, DuplicateColumn())):
+            db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
+
+        with patch.object(command, "upgrade", side_effect=DuplicateTable()):
+            db_api_with_two_initialized_courses._apply_migrations(postgres_container.get_connection_url())
