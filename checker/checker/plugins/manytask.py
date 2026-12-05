@@ -11,6 +11,7 @@ import urllib3
 from pydantic import AnyUrl, ConfigDict, field_validator, model_validator
 
 from checker.exceptions import PluginExecutionFailed
+from checker.verdict import SubmissionVerdict
 
 from .base import PluginABC, PluginOutput
 
@@ -35,7 +36,7 @@ class ManytaskPlugin(PluginABC):
         username: str | None = None
         user_id: str | None = None
         task_name: str
-        verdict: str = "OK"
+        verdict: SubmissionVerdict = SubmissionVerdict.OK
         score: (
             int | float | None
         )  # TODO: validate score is in [0, 1] (bonus score is higher than 1)
@@ -78,11 +79,11 @@ class ManytaskPlugin(PluginABC):
 
         # Older servers ignore verdict: a missing score awards full points and a
         # numeric score updates the grade. They reject this marker before writing.
-        score = args.score if args.verdict == "OK" else "unavailable"
+        score = args.score if args.verdict is SubmissionVerdict.OK else "unavailable"
         data = {
             "token": args.report_token,
             "task": args.task_name,
-            "verdict": args.verdict,
+            "verdict": args.verdict.value,
             identifier_field: identifier,
             "score": score,
             "check_deadline": args.check_deadline,
