@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 
 {% block additional_styles %}
+    {% if gravity_catalog %}
+        {% for stylesheet in gravity_catalog.styles %}
+            <link rel="stylesheet" href="{{ stylesheet }}">
+        {% endfor %}
+    {% endif %}
     <link rel="stylesheet" href="{{ url_for('static', filename='css/user-menu.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/courses.css') }}">
 {% endblock %}
@@ -16,6 +21,10 @@
     {% endif %}
 
     <div class="container-fluid d-flex flex-column justify-content-center align-items-center">
+        {% if gravity_catalog %}
+            <div id="gravity-catalog" hidden></div>
+            <script type="module" src="{{ gravity_catalog.script }}"></script>
+        {% endif %}
         <h1 class="mt-4 mb-3">List of courses</h1>
 
         <button id="toggleViewBtn" class="btn btn-outline-secondary btn-sm mb-3" title="Switch between list and table view">

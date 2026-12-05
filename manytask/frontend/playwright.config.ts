@@ -8,6 +8,9 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:8187',
     channel: process.env.MANYTASK_BROWSER_CHANNEL || undefined,
+    connectOptions: process.env.MANYTASK_BROWSER_WS
+      ? {wsEndpoint: process.env.MANYTASK_BROWSER_WS, exposeNetwork: '<loopback>'}
+      : undefined,
     trace: 'retain-on-failure',
   },
   webServer: {

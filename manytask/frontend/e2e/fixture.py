@@ -20,6 +20,7 @@ COURSES = {
     "algorithms": CourseStatus.IN_PROGRESS,
     "archives": CourseStatus.FINISHED,
 }
+STAFF_ROW = 249
 ROLES = {"student": 1, "teacher": 2, "owner": 3}
 
 
@@ -38,7 +39,7 @@ class Storage:
                 else {"lab.2": TaskScore(2, True)},
                 comment='First, "quoted"\nSecond line' if index == 0 else None,
                 final_grade=0 if index == 0 else None,
-                is_admin=index == 249,
+                is_admin=index == STAFF_ROW,
             )
             for index, name in enumerate(usernames)
         }
@@ -102,8 +103,9 @@ class Storage:
             SimpleNamespace(
                 name=f"week-{week}",
                 tasks=[
-                    SimpleNamespace(name=f"lab.{number}", enabled=True, score=10, min_score=1, is_bonus=False,
-                                    is_large=False)
+                    SimpleNamespace(
+                        name=f"lab.{number}", enabled=True, score=10, min_score=1, is_bonus=False, is_large=False
+                    )
                     for number in range(week * 10 + 1, week * 10 + 11)
                 ],
             )

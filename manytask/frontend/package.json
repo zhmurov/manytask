@@ -2,12 +2,26 @@
   "name": "manytask-gravity-pilot",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=24"},
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test:e2e": "playwright test",
-    "measure": "node e2e/measure.mjs"
+    "measure": "node e2e/measure.mjs",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0"
+    "@playwright/test": "1.63.0",
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
+    "@vitejs/plugin-react": "6.1.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  },
+  "dependencies": {
+    "@gravity-ui/uikit": "7.48.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
   }
 }
