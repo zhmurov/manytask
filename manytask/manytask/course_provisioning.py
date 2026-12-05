@@ -3,6 +3,7 @@ from typing import Callable
 
 from .abstract import RmsApi, RmsApiException
 from .course import Course, CourseProvisioning
+from .sourcecraft import SourceCraftApi
 
 
 def provision_course_step(rms: RmsApi, course: Course) -> CourseProvisioning | None:
@@ -13,7 +14,9 @@ def provision_course_step(rms: RmsApi, course: Course) -> CourseProvisioning | N
     group = course.gitlab_course_group
     public_repo = course.gitlab_course_public_repo
     students_group = course.gitlab_course_students_group
-    private_repo = f"{group}/{plan.private_repo_path}" if plan.private_repo_path is not None else None
+    private_repo = plan.private_repo_path
+    if private_repo is not None and plan.provider == "gitlab":
+        private_repo = f"{group}/{private_repo}"
     resources = {
         "course group": (group, True),
         "public repository": (public_repo, False),
@@ -24,6 +27,8 @@ def provision_course_step(rms: RmsApi, course: Course) -> CourseProvisioning | N
     _verify_course_resources(rms, plan.resources, resources)
 
     if plan.next_step == "CI variables":
+        if plan.provider == "sourcecraft" and private_repo is not None:
+            private_repo = f"id:{plan.resources['private repository']}"
         rms.configure_course_manytask_token(public_repo, students_group, course.token, private_repo, resume=True)
         return None
 
@@ -53,6 +58,8 @@ def provision_course_step(rms: RmsApi, course: Course) -> CourseProvisioning | N
     if resource_id is None or next_step == "course group" and str(result) != resource_id:
         raise RmsApiException(f"The {next_step} could not be verified at the reserved path")
 
+    if next_step == "private repository" and isinstance(rms, SourceCraftApi):
+        course.private_repo = rms.course_repository(path, resource_id)
     return replace(plan, resources={**plan.resources, next_step: resource_id})
 
 

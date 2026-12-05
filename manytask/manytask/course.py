@@ -73,6 +73,7 @@ class CourseProvisioning:
     template_language: str | None
     operation_id: str
     resources: dict[str, str] = field(default_factory=dict)
+    provider: str = "gitlab"
 
     @property
     def next_step(self) -> str:

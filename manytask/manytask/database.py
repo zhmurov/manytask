@@ -692,7 +692,10 @@ class DataBaseApi(StorageApi):
             course = self._query_with_for_update(session, models.Course, name=course_name)
             if course is None or course.provisioning is None:
                 return None
-            progress = step(course.to_app_course())
+            app_course = course.to_app_course()
+            progress = step(app_course)
+            if app_course.private_repo is not None:
+                course.private_repo = asdict(app_course.private_repo)
             course.provisioning = asdict(progress) if progress is not None else None
             session.commit()
             return progress
