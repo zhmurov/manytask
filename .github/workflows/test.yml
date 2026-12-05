@@ -126,6 +126,30 @@ jobs:
           make copy-common-config
           make run-checker-tests
 
+  test-checker-firejail:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: 0.9.5
+
+      - name: Install Firejail
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends firejail
+
+      - name: Test Firejail isolation
+        working-directory: checker
+        run: |
+          uv sync --locked --extra dev
+          make copy-common-config run-firejail-tests
+
   lint-mr-reviewer:
     runs-on: ubuntu-latest
     steps:
