@@ -1,0 +1,33 @@
+{% extends "layout.html" %}
+{% set active_page = "database" %}
+
+{% block additional_styles %}
+    {% for stylesheet in gravity_gradebook.styles %}
+        <link rel="stylesheet" href="{{ stylesheet }}">
+    {% endfor %}
+{% endblock %}
+
+{% block content %}
+    <section class="container-fluid">
+        <h2>Course Database</h2>
+        <a href="{{ url_for('course.show_database', course_name=course_name, view='legacy') }}">Open Tabulator gradebook</a>
+        <div id="gravity-gradebook"></div>
+        <script type="application/json" id="gravity-gradebook-data">{{
+            {
+                "dataUrl": url_for("api.get_database", course_name=course_name),
+                "writes": {
+                    "score": url_for("course.gravity_gradebook_write", course_name=course_name, action="score"),
+                    "comment": url_for("course.gravity_gradebook_write", course_name=course_name, action="comment"),
+                    "grade": url_for("course.gravity_gradebook_write", course_name=course_name, action="grade"),
+                    "clear_grade": url_for("course.gravity_gradebook_write", course_name=course_name, action="clear_grade"),
+                },
+                "csrf": csrf_token(),
+                "canEdit": is_course_admin,
+                "filename": course_name ~ "_database_export.csv",
+            } | tojson
+        }}</script>
+        <script src="{{ url_for('static', filename='js/gradebook-csv.js') }}"></script>
+        <script src="{{ url_for('static', filename='js/search-normalize.js') }}"></script>
+        <script type="module" src="{{ gravity_gradebook.script }}"></script>
+    </section>
+{% endblock %}
