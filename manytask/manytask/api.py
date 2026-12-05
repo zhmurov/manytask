@@ -60,6 +60,7 @@ from .utils.generic import (
     sanitize_and_validate_comment,
     sanitize_log_data,
 )
+from .verdict import SubmissionVerdict
 
 
 logger = logging.getLogger(__name__)
@@ -546,8 +547,9 @@ def report_score(course_name: str) -> ResponseReturnValue:
         request.form, app.rms_api, app.storage_api, course.course_name
     )
 
-    verdict = request.form.get("verdict", "OK")
-    if verdict not in {"OK", "FAIL"}:
+    try:
+        verdict = SubmissionVerdict(request.form.get("verdict", SubmissionVerdict.OK.value))
+    except ValueError:
         abort(HTTPStatus.BAD_REQUEST, "Verdict must be OK or FAIL")
 
     check_deadline = True
@@ -581,7 +583,7 @@ def report_score(course_name: str) -> ResponseReturnValue:
 
     reported_score = None
     update_function = None
-    if verdict == "OK":
+    if verdict is SubmissionVerdict.OK:
         reported_score = _process_score(request.form, task.score)
         if reported_score is None:
             reported_score = task.score
@@ -615,12 +617,12 @@ def report_score(course_name: str) -> ResponseReturnValue:
         "user_id": rms_user.id,
         "username": manytask_username,
         "task": task.name,
-        "verdict": receipt.verdict,
+        "verdict": receipt.verdict.value,
         "score": receipt.score,
         "commit_time": receipt.submit_time.isoformat(sep=" "),
         "submit_time": receipt.submit_time.isoformat(sep=" "),
     }
-    if verdict != "OK" or not receipt.inserted:
+    if verdict is not SubmissionVerdict.OK or not receipt.inserted:
         return result, HTTPStatus.OK
 
     logger.info("Stored final_score=%s for user=%s, task=%s", receipt.score, manytask_username, task.name)
