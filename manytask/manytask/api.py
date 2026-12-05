@@ -629,8 +629,8 @@ def is_admin(course_name: str) -> ResponseReturnValue:
     app: CustomFlask = current_app  # type: ignore
     rms_username = request.args.get("rms_username")
     rms_id = request.args.get("rms_id")
-    if (rms_id is None) == (rms_username is None):
-        abort(HTTPStatus.BAD_REQUEST, "Provide exactly one of rms_username or rms_id")
+    if (rms_id is None) == (rms_username is None) or not (rms_id or rms_username or "").strip():
+        abort(HTTPStatus.BAD_REQUEST, "Provide exactly one nonblank value for rms_username or rms_id")
     if rms_id is not None:
         stored = app.storage_api.get_stored_user_by_rms_id(rms_id)
         rms_username = stored.username if stored is not None else rms_id
