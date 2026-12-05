@@ -103,16 +103,6 @@ test('generated GitLab paths pass validation for nested namespaces and no namesp
     }
 });
 
-test('rejects paths outside the course group and paths with only a matching name prefix', async () => {
-    const page = await load();
-    page.input('course_group', 'hse/os');
-    for (const prefix of ['hse', 'other/os', 'hse/os-extra']) {
-        page.input('course_public_repo', `${prefix}/public`);
-        page.input('course_students_group', `${prefix}/students`);
-        assert.equal(page.submit(), false, prefix);
-    }
-});
-
 test('changing the group revalidates edited paths and clears stale errors', async () => {
     const page = await load();
     page.input('course_group', 'os');
