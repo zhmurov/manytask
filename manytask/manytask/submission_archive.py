@@ -1,6 +1,7 @@
 """Store student snapshots in a private archive controlled by the app."""
 
 import os
+from contextlib import AbstractContextManager
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol
@@ -96,6 +97,19 @@ def read_archive(archive: ArchiveStore, metadata: ArchiveObject) -> bytes:
     if len(content) != metadata.size or sha256(content).hexdigest() != metadata.sha256:
         raise ArchiveIntegrityError("Stored snapshot did not match the recorded size and checksum")
     return content
+
+
+def archive_provider_submission(
+    storage: StorageApi, archive: ArchiveStore, push_id: int, source: AbstractContextManager[Path]
+) -> SubmissionArchive:
+    recorded = storage.get_submission_archive(push_id)
+    if recorded.state is ArchiveState.READY:
+        return recorded
+    try:
+        with source as repository:
+            return archive_submission(storage, archive, push_id, repository)
+    except RevisionUnavailable:
+        return storage.store_submission_archive(push_id, ArchiveState.UNAVAILABLE)
 
 
 def archive_submission(

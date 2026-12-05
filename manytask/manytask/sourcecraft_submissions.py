@@ -21,9 +21,8 @@ from sqlalchemy.exc import NoResultFound
 from .abstract import RmsApiException
 from .git_snapshot import provider_snapshot_repository
 from .main import CustomFlask
-from .revision_snapshot import RevisionUnavailable
 from .sourcecraft import SourceCraftApi
-from .submission_archive import archive_submission
+from .submission_archive import archive_provider_submission
 from .submission_auth import issue_submission_report_token
 from .submission_contract import (
     ArchiveState,
@@ -96,13 +95,8 @@ def receive_sourcecraft_push(app: CustomFlask, course_name: str) -> tuple[dict[s
     except (NoResultFound, RmsApiException, SubmissionScopeError):
         abort(HTTPStatus.FORBIDDEN, "The push is outside the enrolled student's repository")
 
-    archived = app.storage_api.get_submission_archive(push_id)
-    if archived.state is not ArchiveState.READY:
-        try:
-            with provider_snapshot_repository(clone_url, "git", push.revision_sha, read_token) as repository:
-                archived = archive_submission(app.storage_api, app.submission_archive, push_id, repository)
-        except RevisionUnavailable:
-            archived = app.storage_api.store_submission_archive(push_id, ArchiveState.UNAVAILABLE)
+    source = provider_snapshot_repository(clone_url, "git", push.revision_sha, read_token)
+    archived = archive_provider_submission(app.storage_api, app.submission_archive, push_id, source)
     return {"push_id": push_id, "archive_state": archived.state.value}, HTTPStatus.ACCEPTED
 
 
