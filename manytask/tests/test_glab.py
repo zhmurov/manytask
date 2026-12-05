@@ -359,6 +359,13 @@ def test_create_private_repo_from_template_selects_language(gitlab, mock_gitlab_
     assert settings["settings"]["course_name"] == "example"
     assert settings["settings"]["public_repo"] == TEST_GROUP_PUBLIC_NAME
     assert [group["group"] for group in settings["deadlines"]["schedule"]] == [language]
+    if language == "python":
+        shared_tasks = {
+            task["task"]: task["url"] for task in settings["deadlines"]["schedule"][0]["tasks"] if "url" in task
+        }
+        assert set(shared_tasks) == {"matrix_vector", "matrix_inverse", "solve_system"}
+        public_base = f"{gitlab_api.web_base_url}/{TEST_GROUP_PUBLIC_NAME}/-/blob/main/python/linear_system/README.md"
+        assert all(url.startswith(f"{public_base}#") for url in shared_tasks.values())
     readme = next(action["content"] for action in actions if action["file_path"] == "README.md")
     assert "snapshot" in readme
     pyproject = next(action["content"] for action in actions if action["file_path"] == "pyproject.toml")
