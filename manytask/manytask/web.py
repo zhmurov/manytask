@@ -531,6 +531,12 @@ def _redirect_existing_enrollment(app: CustomFlask, course: Course) -> ResponseR
 
 def _create_student_project(app: CustomFlask, course: Course) -> str | None:
     """Run the RMS setup used by both enrollment and repository recovery."""
+    username = session["manytask"]["username"]
+    if (
+        app.app_config.rms == "sourcecraft"
+        and app.storage_api.student_repository_access(course.course_name, username)[1]
+    ):
+        return "Course staff have revoked access to this repository."
     try:
         rms_user = app.rms_api.get_rms_user_by_id(session["rms"]["rms_id"])
         app.rms_api.create_project(

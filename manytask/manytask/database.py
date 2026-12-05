@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
 
 from . import models
-from .abstract import CourseAccessUser, StorageApi, StoredUser, StudentCourseScores, TaskScore
+from .abstract import CourseAccessUser, RmsApiException, StorageApi, StoredUser, StudentCourseScores, TaskScore
 from .config import (
     ManytaskConfig,
     ManytaskDeadlinesConfig,
@@ -1002,6 +1002,43 @@ class DataBaseApi(StorageApi):
             except Exception:
                 logger.warning("User '%s' isn't enrolled in course '%s'", username, course_name)
                 return False
+
+    def student_repository_access(self, course_name: str, username: str) -> tuple[str | None, bool]:
+        with self._session_create() as session:
+            query = (
+                select(models.UserOnCourse.rms_repository_id, models.UserOnCourse.rms_repository_revoked)
+                .join(models.User)
+                .join(models.Course)
+                .where(models.User.username == username, models.Course.name == course_name)
+            )
+            link = session.execute(query).one_or_none()
+            return (None, False) if link is None else (link.rms_repository_id, link.rms_repository_revoked)
+
+    def set_student_repository_access(
+        self, course_name: str, username: str, repository_id: str, apply_role: Callable[[], None], *, revoked: bool
+    ) -> None:
+        with self._session_create() as session:
+            query = (
+                select(models.UserOnCourse)
+                .join(models.User)
+                .join(models.Course)
+                .where(models.User.username == username, models.Course.name == course_name)
+                .with_for_update(of=models.UserOnCourse)
+            )
+            link = session.scalars(query).one()
+            if link.rms_repository_id not in {None, repository_id}:
+                raise ValueError("The student's repository binding changed")
+            try:
+                apply_role()
+            except RmsApiException:
+                if revoked:
+                    link.rms_repository_id = repository_id
+                    link.rms_repository_revoked = True
+                    session.commit()
+                raise
+            link.rms_repository_id = repository_id
+            link.rms_repository_revoked = revoked
+            session.commit()
 
     @staticmethod
     def _bind_or_validate_existing_user(

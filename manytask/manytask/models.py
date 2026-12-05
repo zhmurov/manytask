@@ -307,6 +307,8 @@ class UserOnCourse(Base):
     course_id: Mapped[int] = mapped_column(ForeignKey(Course.id))
     join_date: Mapped[datetime] = mapped_column(server_default=func.now())
     is_course_admin: Mapped[bool] = mapped_column(default=False)
+    rms_repository_id: Mapped[str | None]
+    rms_repository_revoked: Mapped[bool] = mapped_column(server_default="false", default=False)
     comment: Mapped[Optional[str]] = mapped_column(default=None)
     final_grade: Mapped[Optional[int]] = mapped_column(default=None)
     final_grade_override: Mapped[Optional[int]] = mapped_column(default=None)
