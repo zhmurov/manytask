@@ -330,6 +330,7 @@ def _logging_config(app: CustomFlask) -> dict[str, Any]:
 
 def _create_app_config(app: CustomFlask, debug: bool | None, test: bool) -> None:
     app.config["GRAVITY_CATALOG"] = os.environ.get("MANYTASK_GRAVITY_CATALOG") == "1"
+    app.config["GRAVITY_GRADEBOOK"] = os.environ.get("MANYTASK_GRAVITY_GRADEBOOK")
     # configuration
     if app.debug:
         app.app_config = local_config.DebugLocalConfig.from_env()

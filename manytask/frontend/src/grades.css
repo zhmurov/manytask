@@ -1,0 +1,64 @@
+.gravity-gradebook {
+  --gradebook-paper: #fffdf8;
+  --gradebook-ink: #202b35;
+  --gradebook-line: #d9deda;
+  --gradebook-focus: #24697b;
+  color: var(--gradebook-ink);
+  background: var(--gradebook-paper);
+  padding: 1rem;
+  border-radius: 8px;
+  margin-block: 1rem;
+}
+
+[data-bs-theme="dark"] .gravity-gradebook {
+  --gradebook-paper: #202b35;
+  --gradebook-ink: #fffdf8;
+  --gradebook-line: #45545c;
+  --gradebook-focus: #63dfcf;
+}
+
+.gravity-gradebook :focus-visible {
+  outline: 3px solid var(--gradebook-focus);
+  outline-offset: 3px;
+}
+
+.grades-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin-block: .75rem;
+}
+
+.gravity-gradebook label {
+  display: grid;
+  gap: .25rem;
+}
+
+.gravity-gradebook .gradebook-scroll {
+  overflow: auto;
+  max-height: 60vh;
+}
+
+.gravity-gradebook th,
+.gravity-gradebook td {
+  border-bottom: 1px solid var(--gradebook-line);
+  padding: .5rem;
+  white-space: nowrap;
+}
+
+.gravity-gradebook thead th {
+  position: sticky;
+  top: 0;
+  background: var(--gradebook-paper);
+  z-index: 1;
+}
+
+.gravity-gradebook dialog {
+  padding: 1rem;
+  border: 1px solid var(--gradebook-line);
+  border-radius: 8px;
+  background: var(--gradebook-paper);
+  color: var(--gradebook-ink);
+  width: min(90vw, 26rem);
+}
