@@ -6,6 +6,8 @@ from datetime import datetime
 from enum import StrEnum
 from urllib.parse import urlsplit
 
+from .verdict import SubmissionVerdict
+
 _MAX_COMPONENT_LENGTH = 255
 _MAX_URL_LENGTH = 2048
 
@@ -74,7 +76,7 @@ class RunRegistration:
 class SubmissionReceipt:
     score: int
     submit_time: datetime
-    verdict: str
+    verdict: SubmissionVerdict
     inserted: bool = True
 
 
@@ -100,6 +102,7 @@ class SubmissionArchive:
     revision_sha: str
     state: ArchiveState
     object: ArchiveObject | None = None
+
 
 @dataclass(frozen=True)
 class ScopedSubmissionReport:
