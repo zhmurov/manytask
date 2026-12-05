@@ -22,12 +22,13 @@ from .submission_contract import (
     SubmissionConflict,
     SubmissionScopeError,
 )
+from .verdict import SubmissionVerdict
 
 
 class HistoricalTaskEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task_name: str
-    verdict: Literal["OK", "FAIL"]
+    verdict: SubmissionVerdict
     submit_time: AwareDatetime
     reported_score: int | None = None
     applied_score: int | None = None
