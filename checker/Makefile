@@ -34,3 +34,8 @@ lint:
 
 copy-common-config:
 	cp "$(COMMON_YAML)" "$(CHECKER_CONFIG_OUT)"
+
+.PHONY: run-firejail-tests
+run-firejail-tests:
+	command -v firejail
+	PYTHONPATH=. uv run pytest -c /dev/null --rootdir=. --import-mode=importlib -m firejail tests/plugins/test_firejail.py

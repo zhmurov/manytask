@@ -90,6 +90,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "integration: mark test as integration test")
+    config.addinivalue_line(
+        "markers", "firejail: requires the real Linux Firejail sandbox"
+    )
 
     # Add --doctest-modules by default if --skip-doctest is not set
     if not config.getoption("--skip-doctest"):
