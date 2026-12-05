@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from checker.verdict import SubmissionVerdict
+
 from .configs.checker import CheckerConfig, CheckerSubConfig
 from .configs.manytask import ManytaskDeadlinesType
 from .course import Course, FileSystemTask
@@ -184,7 +186,7 @@ class Tester:
         return PipelineRunner(pipeline_conf, self.plugins, verbose=self.verbose)
 
     def _get_task_report_pipeline_runner(
-        self, task: FileSystemTask, verdict: str = "OK"
+        self, task: FileSystemTask, verdict: SubmissionVerdict = SubmissionVerdict.OK
     ) -> PipelineRunner:
         pipeline_conf = task.config.report_pipeline
         if pipeline_conf is None:
@@ -198,11 +200,11 @@ class Tester:
         report_pipeline = []
         for stage in pipeline_conf:
             if stage.run == ManytaskPlugin.name:
-                args = {**stage.args, "verdict": verdict}
-                if verdict != "OK":
+                args = {**stage.args, "verdict": verdict.value}
+                if verdict is not SubmissionVerdict.OK:
                     args["score"] = None
                 stage = stage.model_copy(update={"args": args})
-            elif verdict != "OK":
+            elif verdict is not SubmissionVerdict.OK:
                 continue
             report_pipeline.append(stage)
         return PipelineRunner(report_pipeline, self.plugins, verbose=self.verbose)
@@ -272,7 +274,9 @@ class Tester:
         print_info(str(task_pipeline_result), color="pink")
         print_separator("-")
 
-        task_variables.verdict = "OK" if task_pipeline_result else "FAIL"
+        task_variables.verdict = (
+            SubmissionVerdict.OK if task_pipeline_result else SubmissionVerdict.FAIL
+        )
         report_pipeline = self._get_task_report_pipeline_runner(
             task, task_variables.verdict
         )
