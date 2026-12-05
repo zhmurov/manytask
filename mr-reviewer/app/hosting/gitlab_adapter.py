@@ -229,7 +229,7 @@ class GitLabAdapter:
         return dict(mr.attributes)
 
     async def get_changes(self, mr: MergeRequest) -> list[FileChange]:
-        raw = await self._run_in_executor(self._get_changes_blocking, mr.project_id, mr.mr_iid)
+        raw = await self._run_in_executor(self._get_changes_blocking, int(mr.project_id), int(mr.mr_iid))
         return [
             FileChange(
                 old_path=str(item.get("old_path", "")),
@@ -243,7 +243,7 @@ class GitLabAdapter:
         ]
 
     async def get_pipeline_status(self, mr: MergeRequest) -> PipelineStatus:
-        items = await self._run_in_executor(self._list_pipelines_blocking, mr.project_id, mr.mr_iid)
+        items = await self._run_in_executor(self._list_pipelines_blocking, int(mr.project_id), int(mr.mr_iid))
         if not items:
             return PipelineStatus(id=None, state="none", web_url=None, sha=None)
 
@@ -258,7 +258,7 @@ class GitLabAdapter:
         )
 
     async def get_comments(self, mr: MergeRequest, since_id: int | None = None) -> list[Comment]:
-        raw = await self._run_in_executor(self._list_notes_blocking, mr.project_id, mr.mr_iid)
+        raw = await self._run_in_executor(self._list_notes_blocking, int(mr.project_id), int(mr.mr_iid))
         out: list[Comment] = []
         for item in raw:
             if item.get("system"):
@@ -316,7 +316,7 @@ class GitLabAdapter:
         only_from_author: str | None = None,
     ) -> Comment:
         anchored_body = self._build_anchored_body(anchor_tag, body)
-        raw_notes = await self._run_in_executor(self._list_notes_blocking, mr.project_id, mr.mr_iid)
+        raw_notes = await self._run_in_executor(self._list_notes_blocking, int(mr.project_id), int(mr.mr_iid))
         existing_id: int | None = None
         for item in raw_notes:
             if item.get("system"):
@@ -331,12 +331,14 @@ class GitLabAdapter:
             break
 
         if existing_id is None:
-            attrs = await self._run_in_executor(self._create_note_blocking, mr.project_id, mr.mr_iid, anchored_body)
+            attrs = await self._run_in_executor(
+                self._create_note_blocking, int(mr.project_id), int(mr.mr_iid), anchored_body
+            )
         else:
             attrs = await self._run_in_executor(
                 self._update_note_blocking,
-                mr.project_id,
-                mr.mr_iid,
+                int(mr.project_id),
+                int(mr.mr_iid),
                 existing_id,
                 anchored_body,
             )
@@ -346,8 +348,8 @@ class GitLabAdapter:
         attrs = await self._run_in_executor(
             partial(
                 self._update_labels_blocking,
-                mr.project_id,
-                mr.mr_iid,
+                int(mr.project_id),
+                int(mr.mr_iid),
                 add=labels,
                 remove=None,
             )
@@ -358,8 +360,8 @@ class GitLabAdapter:
         attrs = await self._run_in_executor(
             partial(
                 self._update_labels_blocking,
-                mr.project_id,
-                mr.mr_iid,
+                int(mr.project_id),
+                int(mr.mr_iid),
                 add=None,
                 remove=labels,
             )

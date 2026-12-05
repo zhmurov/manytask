@@ -62,6 +62,7 @@ class ScoreProcessor:
                     ctx.course_name,
                     token=ctx.course_token,
                     rms_username=comment.author_username,
+                    rms_id=comment.author_id,
                 )
             except ManytaskUnavailable:
                 logger.warning(
@@ -99,6 +100,7 @@ class ScoreProcessor:
                     ctx.course_name,
                     token=ctx.course_token,
                     username=mr.author_username,
+                    rms_id=mr.author_id,
                     task=task_name,
                     score=score,
                     allow_reduction=True,
