@@ -310,6 +310,28 @@ the same manifest, target options, and directory to retry. Keep that directory
 in teacher-only storage. Complete a pending release before applying another
 release to the same targets.
 
+## Roll back to a recorded release
+
+Keep the manifests, private and public Git commits, image digests, and release
+state for each course. List completed operations with
+`python .manytask-release/release.py history --course your-course`.
+
+Run the preview command with `preview-rollback`, pass the selected earlier
+release as `--manifest` and the active release as `--current-manifest`.
+Use the course's usual branch, API base and live image tag. The preview
+verifies the live image and public tree against the active release. It shows
+the public diff, affected tasks and the reference result for the selected
+release. Manytask does not expose a live configuration checksum, so use the
+journal to identify the active release when applying configurations through
+this tool.
+
+Run the `rollback` command with the selected manifest and `--confirm` set
+to the rollback confirmation printed by that preview. The tool promotes the
+saved image digest, creates a new public commit with the earlier file tree
+where needed, and uploads the earlier configuration. The public Git history
+is retained, and the journal records both release IDs. Retry a partial
+rollback with the same command and state directory.
+
 ---
 
 ## License

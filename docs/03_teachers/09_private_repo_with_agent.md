@@ -86,6 +86,28 @@ to public/student repositories. See [the image path examples](https://github.com
 These paths are non-secret configuration and can be committed; credentials go
 in GitLab CI/CD variables. Leave predefined `CI_REGISTRY_*` values unchanged.
 
+## Maintain an existing course
+
+Ask the agent to read the current private clone, show which tasks and dates
+will change, and preview the public assignment diff. Give the existing task
+names and intended deadlines. For a released task rename, check the impact on
+existing scores and submissions before changing its name.
+
+When updating the template, supply the old and requested template revisions
+if known. Preserve the course's task IDs, provider settings, grading
+pipelines and local edits. To prepare a new cohort, identify its own course,
+assignment repository, student group or repository prefix, dates and
+registry settings. Give it its own release history.
+
+Use the release tools in [course-template](03_course_template.md) to record
+the private commit, configuration checksum, task selection time, grading
+image digest and assignment commit. Review the public diff and reference
+test result before approving publication. For a repeat or rollback, reuse
+the saved state and manifests for the course. The rollback preview shows
+the affected tasks and the public changes, and the release journal records
+completed operations. A local preview and an approval to publish are
+separate steps.
+
 See the skill's [detailed guide](https://github.com/manytask/manytask/blob/main/skills/manytask-private-repo/references/usage.md)
 for token permissions, runner and registry setup, course checks and Manytask
 integration. The [agent instructions, SKILL.md](https://github.com/manytask/manytask/blob/main/skills/manytask-private-repo/SKILL.md)

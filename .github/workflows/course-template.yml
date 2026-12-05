@@ -7,6 +7,7 @@ on:
       - "checker/**"
       - ".github/workflows/course-template.yml"
       - ".github/scripts/test-course-release.py"
+      - ".github/scripts/check-course-profile.sh"
   push:
     branches: [main]
     paths:
@@ -14,6 +15,7 @@ on:
       - "checker/**"
       - ".github/workflows/course-template.yml"
       - ".github/scripts/test-course-release.py"
+      - ".github/scripts/check-course-profile.sh"
 
 permissions:
   contents: read
@@ -21,6 +23,16 @@ permissions:
 jobs:
   validate-and-no-leak:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { profile: Python, task: add, source_path: python/add/add.py }
+          - { profile: C++, task: add_cpp, source_path: cpp/add_cpp/add.cpp }
+          - { profile: Go, task: add_go, source_path: go/add_go/add.go }
+          - { profile: Rust, task: add_rust, source_path: rust/add_rust/add.rs }
+          - { profile: Bash, task: add_bash, source_path: bash/add_bash/add.sh }
+    name: Validate ${{ matrix.profile }} profile
     steps:
       - uses: actions/checkout@v7
 
@@ -81,8 +93,13 @@ jobs:
             exit 1
           fi
 
-      - name: Grade known solutions using the exported reference
+      - name: Grade the starter, reference, and incomplete solutions
+        env:
+          COURSE_TASK: ${{ matrix.task }}
+          COURSE_SOURCE_PATH: ${{ matrix.source_path }}
         run: |
           docker run --rm --network none \
-            -v "$PWD/course-template:/submission:ro" --workdir /submission \
-            course-template-testenv checker grade --all-tasks . /opt/course
+            -v "$PWD/course-template:/submission:ro" \
+            -v "/tmp/ct-export:/export:ro" \
+            -v "$PWD/.github/scripts/check-course-profile.sh:/check-profile.sh:ro" \
+            course-template-testenv sh /check-profile.sh "$COURSE_TASK" "$COURSE_SOURCE_PATH"
