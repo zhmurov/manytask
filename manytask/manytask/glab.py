@@ -408,6 +408,9 @@ class GitLabApi(RmsApi, AuthApi):
     ) -> str:
         if path == ".manytask.yml":
             config = yaml.safe_load(content)
+            example_public_url = (
+                f"{config['settings']['gitlab_base_url'].rstrip('/')}/{config['settings']['public_repo']}/"
+            )
             config["settings"]["course_name"] = course_name
             config["settings"]["gitlab_base_url"] = self.web_base_url
             config["settings"]["public_repo"] = public_repo
@@ -420,6 +423,12 @@ class GitLabApi(RmsApi, AuthApi):
             ]
             if not config["deadlines"]["schedule"]:
                 raise RmsApiException(f"Course template has no {language} schedule")
+            public_url = f"{self.web_base_url.rstrip('/')}/{public_repo}/"
+            for group in config["deadlines"]["schedule"]:
+                for task in group["tasks"]:
+                    url = task.get("url")
+                    if isinstance(url, str) and url.startswith(example_public_url):
+                        task["url"] = public_url + url.removeprefix(example_public_url)
             config["ui"]["links"]["Source repo"] = f"{self.web_base_url}/{private_repo}"
             return yaml.safe_dump(config, sort_keys=False)
         if path == ".checker.yml":

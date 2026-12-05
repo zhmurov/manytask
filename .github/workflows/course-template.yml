@@ -97,3 +97,11 @@ jobs:
             -v "/tmp/ct-export:/export:ro" \
             -v "$PWD/.github/scripts/check-course-profile.sh:/check-profile.sh:ro" \
             course-template-testenv sh /check-profile.sh "$COURSE_TASK" "$COURSE_SOURCE_PATH"
+
+      - name: Grade the three independent Python tasks sharing a folder
+        if: matrix.profile == 'Python'
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/course-template:/submission:ro" --workdir /submission \
+            course-template-testenv checker grade \
+            --task matrix_vector --task matrix_inverse --task solve_system . /opt/course
