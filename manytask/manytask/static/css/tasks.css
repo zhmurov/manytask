@@ -474,3 +474,17 @@
     align-items: center;
     border: 1px solid transparent;
 }
+
+.mt-task-card .task-history-button {
+    position: absolute;
+    top: 0.125rem;
+    right: 0.125rem;
+    padding: 0.25rem;
+    line-height: 1;
+    color: #24292f;
+}
+
+.mt-task-card .task-history-button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
+}

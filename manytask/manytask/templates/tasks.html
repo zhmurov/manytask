@@ -177,6 +177,12 @@
                                 {% if task.is_bonus %}bonus
                                     &nbsp;{% endif %}{{ task_stats.get(task.name, 0)|float|round(2) }}</div>
                         </a>
+                        <button type="button" class="btn btn-link btn-sm task-history-button"
+                                data-bs-toggle="modal" data-bs-target="#submission-history"
+                                data-history-url="{{ url_for('api.list_submissions', course_name=course_name, task_name=task.name) }}"
+                                data-task-name="{{ task.name }}" aria-label="Submission history for {{ task.name }}">
+                            <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                        </button>
                     </div>
                 {% endfor %}
             </div>
@@ -184,6 +190,49 @@
     {% endfor %}
 </div>
 
+<div class="modal fade" id="submission-history" tabindex="-1" aria-labelledby="submission-history-title" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="submission-history-title">Submission history</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                {% if is_course_admin %}
+                    <form id="submission-history-student" class="d-flex gap-2 align-items-center mb-3">
+                        <label for="submission-history-username">Student username</label>
+                        <input id="submission-history-username" class="form-control form-control-sm w-auto"
+                               type="text" name="username" value="{{ username }}">
+                        <button type="submit" class="btn btn-outline-secondary btn-sm">Show</button>
+                    </form>
+                {% endif %}
+                <p id="submission-history-status" class="small" role="status" aria-live="polite"></p>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle" id="submission-history-table" hidden>
+                        <thead>
+                            <tr>
+                                <th scope="col">Revision</th>
+                                <th scope="col">Submitted</th>
+                                <th scope="col">Verdict</th>
+                                <th scope="col">Failed stage</th>
+                                <th scope="col">Reported score</th>
+                                <th scope="col">Applied score</th>
+                                <th scope="col">Pipeline</th>
+                                <th scope="col">Snapshot</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <button id="submission-history-more" type="button" class="btn btn-outline-secondary btn-sm" hidden>
+                    Load earlier attempts
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+    <script src="{{ url_for('static', filename='js/submission-history.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/task-group-order.js') }}"></script>
     <script src="{{ url_for('static', filename='js/solved-last.js', v=2) }}"></script>
     <script>
