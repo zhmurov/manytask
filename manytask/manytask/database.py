@@ -1131,6 +1131,15 @@ class DataBaseApi(StorageApi):
                 if existing_user is not None:
                     self._bind_or_validate_existing_user(session, existing_user, first_name, last_name, rms_id, auth_id)
                     return
+                if (
+                    session.scalar(
+                        select(models.User.id)
+                        .where(or_(models.User.rms_id == rms_id, models.User.auth_id == auth_id))
+                        .limit(1)
+                    )
+                    is not None
+                ):
+                    raise UserIdentityConflictError("Provider identity is already linked to a different username")
                 raise
             logger.info("User '%s' created or updated in database", username)
 

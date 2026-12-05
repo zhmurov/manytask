@@ -586,3 +586,11 @@ def test_revoke_only_roles_for_verified_user_and_pending_invitation(sourcecraft_
     with patch.object(sourcecraft_api, "_request", side_effect=responses) as request:
         sourcecraft_api.change_student_repository_role("permanent-id", TEST_RMS_ID, revoke=True)
     request.assert_called_with("POST", "repos/id:permanent-id/roles/remove", json={"subject_roles": [owned, pending]})
+def test_signup_identity_never_falls_back_to_matching_slug(sourcecraft_api: SourceCraftApi) -> None:
+    with (
+        patch.object(sourcecraft_api, "_get_cloud_id_by_yandex_login", side_effect=RmsApiException("missing")),
+        patch.object(sourcecraft_api, "_get_user_profile") as profile,
+        pytest.raises(RmsApiException, match="missing"),
+    ):
+        sourcecraft_api.get_rms_user_for_auth_login(YANDEX_LOGIN)
+    profile.assert_not_called()

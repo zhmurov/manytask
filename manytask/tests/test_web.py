@@ -1700,3 +1700,22 @@ def test_revoked_sourcecraft_student_cannot_open_course(app, mock_gitlab_oauth) 
     ):
         set_session(client, build_test_session(include_manytask=True))
         assert client.get(f"/{TEST_COURSE_NAME}/").status_code == HTTPStatus.FORBIDDEN
+def test_sourcecraft_restore_rejects_conflicting_provider_id(app, mock_gitlab_oauth) -> None:
+    from manytask.abstract import RmsUser
+
+    CSRFProtect(app)
+
+    app.app_config.rms = "sourcecraft"
+    app.oauth = mock_gitlab_oauth
+    with (
+        app.test_client() as client,
+        patch.object(
+            app.rms_api, "get_rms_user_for_auth_login", return_value=RmsUser("restored-other-id", "ps5-1", "Test")
+        ),
+    ):
+        set_session(client, build_test_session(include_rms=False, include_manytask=False))
+        response = client.get("/signup_finish")
+        assert response.status_code == HTTPStatus.CONFLICT
+        with client.session_transaction() as sess:
+            assert "rms" not in sess
+            assert "manytask" not in sess

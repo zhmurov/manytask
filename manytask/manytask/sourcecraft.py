@@ -702,6 +702,10 @@ class SourceCraftApi(RmsApi):
             logger.info(f"No yandex login {username}, looking up the user in SourceCraft by slug {user_slug}")
             return self._get_user_profile(user_slug)
 
+    def get_rms_user_for_auth_login(self, username: str) -> RmsUser:
+        # A matching SourceCraft slug does not establish ownership of a Yandex account.
+        return self._get_user_by_yandex_login(username)
+
     def _get_user_by_yandex_login(self, auth_username: str) -> RmsUser:
         cloud_id = self._get_cloud_id_by_yandex_login(auth_username)
         return self._get_user_profile(f"cloud-id:{cloud_id}")
