@@ -90,3 +90,22 @@ See the skill's [detailed guide](https://github.com/manytask/manytask/blob/main/
 for token permissions, runner and registry setup, course checks and Manytask
 integration. The [agent instructions, SKILL.md](https://github.com/manytask/manytask/blob/main/skills/manytask-private-repo/SKILL.md)
 are alongside it; both files are available locally under `skills/manytask-private-repo/`.
+
+
+## 4. Verify setup through the first submission
+
+Open **Edit course → Course setup checklist** in Manytask. After a successful
+GitLab provisioning, or after resuming a paused setup, use **Course CI settings**
+to check the assigned repositories, branch, API URLs and runner settings.
+
+Confirm repository and runner access after checking them on the course's
+provider. Stage the image and assignments from one private revision. Before
+applying the release, review the public diff and the result of the reference
+tests using the release workflow in the template. Then confirm these teacher
+checks in the checklist.
+
+Manytask marks configuration as verified when it has received tasks and can
+show whether there is a score on record. For the first actual submission, ask
+a student to open their project, submit the assignment, and check its pipeline
+and corresponding score. Confirm the submission in the checklist after
+checking both results.
