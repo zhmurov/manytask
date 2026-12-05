@@ -6,7 +6,16 @@ from typing import Any, Callable, Iterable
 from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
-from .course import Course, CourseConfig, CourseProvisioning, CourseRepository, CourseStatus, ProtectedBranchSettings
+from .course import (
+    Course,
+    CourseConfig,
+    CourseProvisioning,
+    CourseRepository,
+    CourseSetupProgress,
+    CourseSetupStep,
+    CourseStatus,
+    ProtectedBranchSettings,
+)
 from .submission_contract import (
     ArchiveObject,
     ArchiveState,
@@ -267,6 +276,12 @@ class StorageApi(ABC):
     def advance_course_provisioning(
         self, course_name: str, step: Callable[[Course], CourseProvisioning | None]
     ) -> CourseProvisioning | None: ...
+
+    @abstractmethod
+    def get_course_setup_progress(self, course_name: str) -> CourseSetupProgress: ...
+
+    @abstractmethod
+    def set_course_setup_confirmation(self, course_name: str, step: CourseSetupStep, confirmed: bool) -> None: ...
 
     @abstractmethod
     def edit_course(

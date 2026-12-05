@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from checker.configs import CheckerExportConfig, CheckerStructureConfig
@@ -259,12 +260,12 @@ class Exporter:
 
         return exclude_paths
 
-    def _unpublished_paths(self) -> list[str]:
+    def _unpublished_paths(self, now: datetime | None = None) -> list[str]:
         """Group and task folders to skip; a folder shared by tasks is published if any of them is."""
-        published_task_paths = {task.relative_path for task in self.course.get_tasks(enabled=True, started=True)}
+        published_task_paths = {task.relative_path for task in self.course.get_tasks(enabled=True, started=True, now=now)}
         return [
             *[group.relative_path for group in self.course.get_groups(enabled=False)],
-            *[group.relative_path for group in self.course.get_groups(started=False)],
+            *[group.relative_path for group in self.course.get_groups(started=False, now=now)],
             *[
                 task.relative_path
                 for task in self.course.get_tasks()
@@ -277,11 +278,13 @@ class Exporter:
         target: Path,
         commit: bool = False,
         commit_message: str = "chore(auto): Update public files [skip-ci]",
+        *,
+        now: datetime | None = None,
     ) -> None:
         if not self.dry_run:
             target.mkdir(parents=True, exist_ok=True)
 
-        disabled_groups_and_tasks_to_skip = self._unpublished_paths()
+        disabled_groups_and_tasks_to_skip = self._unpublished_paths(now)
 
         print_info(f"Copy from {self.reference_root} to {target}", color="grey")
         self._copy_files_with_config(
@@ -429,11 +432,13 @@ class Exporter:
     def export_private(
         self,
         target: Path,
+        *,
+        now: datetime | None = None,
     ) -> None:
         if not self.dry_run:
             target.mkdir(parents=True, exist_ok=True)
 
-        disabled_groups_and_tasks_to_skip = self._unpublished_paths()
+        disabled_groups_and_tasks_to_skip = self._unpublished_paths(now)
 
         print_info(f"Copy from {self.reference_root} to {target}", color="grey")
         self._copy_files_with_config(

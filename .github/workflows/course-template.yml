@@ -6,12 +6,14 @@ on:
       - "course-template/**"
       - "checker/**"
       - ".github/workflows/course-template.yml"
+      - ".github/scripts/test-course-release.py"
   push:
     branches: [main]
     paths:
       - "course-template/**"
       - "checker/**"
       - ".github/workflows/course-template.yml"
+      - ".github/scripts/test-course-release.py"
 
 permissions:
   contents: read
@@ -35,6 +37,10 @@ jobs:
       - name: Install in-tree checker
         working-directory: checker
         run: uv sync --locked
+
+      - name: Verify release preparation and retry
+        working-directory: checker
+        run: uv run python ../.github/scripts/test-course-release.py
 
       - name: checker validate
         working-directory: checker

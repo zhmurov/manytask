@@ -37,6 +37,7 @@ from manytask.course import Course as ManytaskCourse
 from manytask.course import (
     CourseConfig,
     CourseProvisioning,
+    CourseSetupStep,
     CourseStatus,
     ManytaskDeadlinesType,
     ProtectedBranchSettings,
@@ -2830,3 +2831,19 @@ def test_student_submission_history_and_snapshot_are_private(
     with client.session_transaction() as browser_session:
         browser_session["manytask"] = {"username": TEST_USERNAME_1}
     assert client.get(success["download_url"]).status_code == HTTPStatus.FORBIDDEN
+
+
+def test_course_setup_confirmations_persist_independently_of_observed_tasks(
+    db_api_with_initialized_first_course, first_course_config
+) -> None:
+    db = db_api_with_initialized_first_course
+    course = first_course_config.course_name
+    progress = db.get_course_setup_progress(course)
+    assert progress.configuration_has_tasks
+    assert not progress.has_recorded_score
+    assert not progress.confirmed
+
+    db.set_course_setup_confirmation(course, CourseSetupStep.RUNNER, True)
+    db.set_course_setup_confirmation(course, CourseSetupStep.IMAGE, True)
+    db.set_course_setup_confirmation(course, CourseSetupStep.RUNNER, False)
+    assert db.get_course_setup_progress(course).confirmed == {CourseSetupStep.IMAGE}

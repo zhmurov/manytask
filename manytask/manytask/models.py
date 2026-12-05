@@ -251,6 +251,7 @@ class Course(Base):
     gitlab_default_branch: Mapped[str]
     private_repo: Mapped[Optional[dict[str, str]]] = mapped_column(JSON)
     provisioning: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON(none_as_null=True))
+    setup_confirmations: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
     # ui parameters
     task_url_template: Mapped[str]

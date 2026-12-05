@@ -18,7 +18,15 @@ from sqlalchemy.orm import Session, defer, joinedload, selectinload, sessionmake
 from sqlalchemy.sql.functions import coalesce
 
 from . import models
-from .abstract import CourseAccessUser, RmsApiException, StorageApi, StoredUser, StudentCourseScores, SubmissionReport, TaskScore
+from .abstract import (
+    CourseAccessUser,
+    RmsApiException,
+    StorageApi,
+    StoredUser,
+    StudentCourseScores,
+    SubmissionReport,
+    TaskScore,
+)
 from .config import (
     ManytaskConfig,
     ManytaskDeadlinesConfig,
@@ -30,6 +38,8 @@ from .course import Course as AppCourse
 from .course import CourseConfig as AppCourseConfig
 from .course import (
     CourseProvisioning,
+    CourseSetupProgress,
+    CourseSetupStep,
     CourseStatus,
     ProtectedBranchSettings,
     resolve_effective_ci_config_path,
@@ -1048,6 +1058,34 @@ class DataBaseApi(StorageApi):
             course.private_repo = None
             session.commit()
             return True
+
+    def get_course_setup_progress(self, course_name: str) -> CourseSetupProgress:
+        with self._session_create() as session:
+            course = self._get(session, models.Course, name=course_name)
+            has_tasks = session.scalar(
+                select(select(TaskGroup.id).join(Task).where(TaskGroup.course_id == course.id).exists())
+            )
+            has_score = session.scalar(
+                select(select(Grade.id).join(UserOnCourse).where(UserOnCourse.course_id == course.id).exists())
+            )
+            return CourseSetupProgress(
+                frozenset(CourseSetupStep(step) for step in course.setup_confirmations),
+                bool(has_tasks),
+                bool(has_score),
+            )
+
+    def set_course_setup_confirmation(self, course_name: str, step: CourseSetupStep, confirmed: bool) -> None:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None:
+                raise NoResultFound(course_name)
+            confirmations = set(course.setup_confirmations)
+            if confirmed:
+                confirmations.add(step.value)
+            else:
+                confirmations.discard(step.value)
+            course.setup_confirmations = sorted(confirmations)
+            session.commit()
 
     def edit_course(
         self,

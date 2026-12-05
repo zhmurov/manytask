@@ -25,7 +25,7 @@ from manytask.abstract import (
 from manytask.api import bp as api_bp
 from manytask.api import namespace_bp
 from manytask.config import ManytaskGroupConfig, ManytaskTaskConfig
-from manytask.course import Course, CourseStatus, ProtectedBranchSettings
+from manytask.course import Course, CourseSetupProgress, CourseSetupStep, CourseStatus, ProtectedBranchSettings
 from manytask.database import CourseNotEmptyError, UserIdentityConflictError
 from manytask.local_config import LocalConfig
 from manytask.mock_auth import MockAuthApi
@@ -1700,6 +1700,8 @@ def test_revoked_sourcecraft_student_cannot_open_course(app, mock_gitlab_oauth) 
     ):
         set_session(client, build_test_session(include_manytask=True))
         assert client.get(f"/{TEST_COURSE_NAME}/").status_code == HTTPStatus.FORBIDDEN
+
+
 def test_sourcecraft_restore_rejects_conflicting_provider_id(app, mock_gitlab_oauth) -> None:
     from manytask.abstract import RmsUser
 
@@ -1719,6 +1721,8 @@ def test_sourcecraft_restore_rejects_conflicting_provider_id(app, mock_gitlab_oa
         with client.session_transaction() as sess:
             assert "rms" not in sess
             assert "manytask" not in sess
+
+
 def test_sourcecraft_logout_requests_account_selection_and_restores_course(app, mock_gitlab_oauth) -> None:
     from manytask.abstract import AuthenticatedUser, RmsUser
 
@@ -1728,7 +1732,9 @@ def test_sourcecraft_logout_requests_account_selection_and_restores_course(app, 
         app.test_client() as client,
         patch.object(app.oauth.auth_provider, "authorize_redirect", return_value="redirect") as authorize,
         patch.object(app.auth_api, "get_authenticated_user", return_value=AuthenticatedUser(TEST_USER_ID, "another")),
-        patch.object(app.rms_api, "get_rms_user_for_auth_login", return_value=RmsUser(TEST_RMS_ID, "another-slug", "Test")),
+        patch.object(
+            app.rms_api, "get_rms_user_for_auth_login", return_value=RmsUser(TEST_RMS_ID, "another-slug", "Test")
+        ),
     ):
         set_session(client, build_test_session(include_manytask=True))
         assert client.get("/logout?course_name=python-course").status_code == HTTPStatus.FOUND
@@ -1740,3 +1746,45 @@ def test_sourcecraft_logout_requests_account_selection_and_restores_course(app, 
             assert sess["auth"]["username"] == "another"
             assert "sourcecraft_choose_account" not in sess
             assert "sourcecraft_return_course" not in sess
+
+
+def test_course_ci_settings_show_course_values_and_secret_locations(app, mock_gitlab_oauth) -> None:
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    course.token = "sample-secret-course-token"
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    content = settings.get_text()
+    assert course.gitlab_course_public_repo in content
+    assert course.gitlab_course_students_group in content
+    assert f"/api/{TEST_COURSE_NAME}/update_config" in content
+    assert f"/api/{TEST_COURSE_NAME}/report" in content
+    assert "MANYTASK_TOKEN" in content
+    assert course.token not in content
+
+
+def test_course_setup_distinguishes_teacher_confirmation_and_observed_tasks(app, mock_gitlab_oauth) -> None:
+    app.oauth = mock_gitlab_oauth
+    app.storage_api.stored_user.instance_admin = True
+    app.storage_api.course_admin = True
+    CSRFProtect(app)
+    app.config["WTF_CSRF_ENABLED"] = False
+    progress = CourseSetupProgress(frozenset({CourseSetupStep.RUNNER}), True, False)
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "get_course_setup_progress", return_value=progress, create=True),
+        patch.object(app.storage_api, "set_course_setup_confirmation", create=True) as confirm,
+        patch("manytask.web.validate_csrf"),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        route = f"/instance_admin/courses/{TEST_COURSE_NAME}/setup"
+        response = client.get(route)
+        assert response.status_code == HTTPStatus.OK
+        assert b"Confirmed by a teacher" in response.data
+        assert b"Automatically verified: Manytask has tasks" in response.data
+        response = client.post(route, data={"step": "first_submission", "confirmed": "yes"})
+        assert response.status_code == HTTPStatus.FOUND
+        confirm.assert_called_once_with(TEST_COURSE_NAME, CourseSetupStep.FIRST_SUBMISSION, True)
+        assert (
+            client.post(route, data={"step": "configuration", "confirmed": "yes"}).status_code == HTTPStatus.BAD_REQUEST
+        )
