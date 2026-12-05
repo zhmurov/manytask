@@ -70,3 +70,47 @@ async def test_read_sourcecraft_scopes_repos_and_maps_pull_state() -> None:
         assert (await adapter.get_pipeline_status(pull)).state == "success"
         assert (await adapter.get_comments(pull))[0].author_id == "teacher-id"
     assert all("other" not in path for path, _query in seen)
+
+
+async def test_sourcecraft_updates_only_its_own_comment_and_changes_label_ids() -> None:
+    from app.hosting.sourcecraft_adapter import SourceCraftAdapter
+
+    published: list[tuple[str, str]] = []
+    comment = {
+        "id": "bot-comment",
+        "author": {"id": "bot-id", "slug": "reviewer"},
+        "is_published": True,
+        "created_at": "2026-12-05T00:00:00Z",
+        "body": "<!-- mr-reviewer:checklist -->\nold",
+    }
+    teacher = {**comment, "id": "teacher-comment", "author": {"id": "teacher-id", "slug": "reviewer"}}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        method, path = request.method, request.url.path
+        if method != "GET":
+            published.append((method, path))
+        if path == "/orgs/school/repos":
+            return httpx.Response(200, json={"repositories": [{"id": "repo-id", "slug": "course-st-anna"}]})
+        if path == "/repos/id:repo-id/pulls":
+            return httpx.Response(200, json={"pull_requests": [PULL]})
+        if path == "/user":
+            return httpx.Response(200, json={"id": "bot-id", "username": "reviewer"})
+        if path == "/pulls/id:pull-id/comments":
+            return httpx.Response(200, json={"pull_request_comments": [teacher, comment]})
+        if path == "/pull_comments/id:bot-comment":
+            assert b"new" in request.content
+            return httpx.Response(200, json={**comment, "body": "new"})
+        if path == "/repos/id:repo-id/labels":
+            return httpx.Response(200, json={"items": [{"id": "label-id", "name": "review needed"}]})
+        if path == "/pulls/id:pull-id/labels":
+            assert request.content == b'{"ids":["label-id"]}'
+            return httpx.Response(200, json={"labels": []})
+        raise AssertionError(path)
+
+    async with httpx.AsyncClient(base_url="https://api.example.test", transport=httpx.MockTransport(respond)) as http:
+        adapter = SourceCraftAdapter(client=http, base_url="https://source.example.test", organization="school")
+        pull = (await adapter.list_open_mrs("course-st", "review needed"))[0]
+        updated = await adapter.post_or_update_comment(pull, "checklist", "new", only_from_author="reviewer")
+        assert updated.id == "bot-comment"
+        assert not (await adapter.remove_labels(pull, ["review needed"])).labels
+    assert published == [("PATCH", "/pull_comments/id:bot-comment"), ("DELETE", "/pulls/id:pull-id/labels")]

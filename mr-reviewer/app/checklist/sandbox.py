@@ -75,9 +75,11 @@ class RunSandbox:
         timeout_sec: float,
         env_whitelist_extra: dict[str, str] | None = None,
         clone_url_builder: CloneUrlBuilder | None = None,
+        git_auth_header: str | None = None,
     ) -> None:
         self._hosting = hosting
         self._gitlab_token = gitlab_token
+        self._git_auth_header = git_auth_header
         self._manytask_base_url = manytask_base_url
         self._timeout_sec = timeout_sec
         self._env_whitelist_extra = dict(env_whitelist_extra or {})
@@ -106,6 +108,10 @@ class RunSandbox:
                 workdir,
             )
 
+            if self._git_auth_header is not None:
+                head = await loop.run_in_executor(None, self._resolve_head, workdir)
+                if head != mr.sha:
+                    raise SandboxCloneError("The SourceCraft pull request changed since review began")
             env = self._build_env(mr=mr, ctx=ctx, workdir=workdir)
 
             # ``start_new_session=True`` puts ``bash`` and every grandchild
@@ -159,6 +165,12 @@ class RunSandbox:
             except ProcessLookupError:
                 pass
 
+    @staticmethod
+    def _resolve_head(workdir: Path) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(workdir), "rev-parse", "HEAD"], text=True, timeout=_CLONE_TIMEOUT_SEC
+        ).strip()
+
     def _sparse_clone_blocking(
         self,
         clone_url: str,
@@ -169,11 +181,19 @@ class RunSandbox:
         extra_header_args: list[str] = []
         # Only attach token header for https URLs; file:// doesn't need (or
         # accept) PRIVATE-TOKEN. This keeps tests using file:// clean.
-        if self._gitlab_token and clone_url.startswith("https://"):
-            extra_header_args = [
-                "-c",
-                f"http.extraHeader=PRIVATE-TOKEN: {self._gitlab_token}",
-            ]
+        clone_env = None
+        if self._git_auth_header is not None and clone_url.startswith("https://git.sourcecraft.dev/"):
+            clone_env = {
+                **os.environ,
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "http.https://git.sourcecraft.dev/.extraHeader",
+                "GIT_CONFIG_VALUE_0": self._git_auth_header,
+                "GIT_CONFIG_KEY_1": "http.followRedirects",
+                "GIT_CONFIG_VALUE_1": "false",
+            }
+        elif self._git_auth_header is None and self._gitlab_token and clone_url.startswith("https://"):
+            extra_header_args = ["-c", f"http.extraHeader=PRIVATE-TOKEN: {self._gitlab_token}"]
 
         clone_cmd = [
             "git",
@@ -193,12 +213,10 @@ class RunSandbox:
         # ``-c http.extraHeader=PRIVATE-TOKEN: <secret>`` line, and any
         # outer ``except`` that stringifies it would leak the token into
         # the student-visible MR comment.
-        log_cmd = [
-            arg.replace(self._gitlab_token, "***REDACTED***") if self._gitlab_token else arg for arg in clone_cmd
-        ]
+        log_cmd = [self._redact_secrets(arg.encode()).decode() for arg in clone_cmd]
         logger.debug("sparse-clone: {}", " ".join(log_cmd))
         try:
-            subprocess.run(clone_cmd, check=True, capture_output=True, timeout=_CLONE_TIMEOUT_SEC)
+            subprocess.run(clone_cmd, check=True, capture_output=True, timeout=_CLONE_TIMEOUT_SEC, env=clone_env)
         except subprocess.CalledProcessError as err:
             stderr = self._redact_secrets(err.stderr or b"").decode(errors="replace").strip()
             logger.error("sparse-clone failed (exit {}): {}", err.returncode, stderr)
@@ -263,4 +281,8 @@ class RunSandbox:
             return data
         if not self._gitlab_token:
             return data
-        return data.replace(self._gitlab_token.encode(), _REDACTED_MARKER)
+        redacted = data.replace(self._gitlab_token.encode(), _REDACTED_MARKER)
+        if self._git_auth_header is not None:
+            credential = self._git_auth_header.rsplit(" ", 1)[-1]
+            redacted = redacted.replace(credential.encode(), _REDACTED_MARKER)
+        return redacted

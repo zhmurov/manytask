@@ -72,7 +72,7 @@ class FakeManytaskClient:
         self.report_error: Exception | None = None
         self.reported: list[dict[str, object]] = []
 
-    async def is_admin(self, course_name: str, *, token: str, rms_username: str) -> bool:
+    async def is_admin(self, course_name: str, *, token: str, rms_username: str, rms_id: str | None = None) -> bool:
         if self.is_admin_error is not None:
             raise self.is_admin_error
         return rms_username in self.admins
@@ -84,6 +84,7 @@ class FakeManytaskClient:
         token: str,
         username: str,
         task: str,
+        rms_id: str | None = None,
         score: int,
         allow_reduction: bool = True,
         check_deadline: bool = False,

@@ -6,7 +6,7 @@ from typing import Protocol
 
 
 class ManytaskReporter(Protocol):
-    async def is_admin(self, course_name: str, *, token: str, rms_username: str) -> bool: ...
+    async def is_admin(self, course_name: str, *, token: str, rms_username: str, rms_id: str | None = None) -> bool: ...
 
     async def report_score(
         self,
@@ -15,6 +15,7 @@ class ManytaskReporter(Protocol):
         token: str,
         username: str,
         task: str,
+        rms_id: str | None = None,
         score: int,
         allow_reduction: bool = ...,
         check_deadline: bool = ...,
