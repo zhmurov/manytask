@@ -65,3 +65,22 @@ the scoped credentials and records the terminal run at
 `outcome` accepts `success`, `build_error`, `incorrect`, `timeout`, `canceled` or
 `infrastructure_error`; include `failure_stage` when known. A coordinator can finish
 after a failed or canceled job even when it receives no task result.
+
+Launch the protected coordinator with
+`python -m manytask.gitlab_coordinator COURSE RUN_REQUEST.json`.
+Set `MANYTASK_COORDINATOR_URL` to the Manytask HTTPS origin, and set
+`MANYTASK_GRADING_SCHEDULER_URL` and `MANYTASK_GRADING_SCHEDULER_TOKEN` to a
+separate trusted scheduler. The coordinator uses the existing reporter token only
+with Manytask. It polls the archive before scheduling, refreshes the scoped
+credentials after grading, and sends the terminal outcome even when grading
+fails or the coordinator receives a cancellation signal.
+
+The scheduler receives `POST /runs` with the checked repository ID, full revision,
+selected tasks and version metadata. It returns a job `id` and must honor the
+`Idempotency-Key`. Its `GET /runs/<id>` reports `queued`, `running` or `finished`.
+A finished response includes the same revision, a terminal outcome, an optional
+failed stage and task results with `task`, `verdict` and numeric `score` for OK.
+Its `POST /runs/<id>/cancel` cancels a running job. Only the trusted scheduler
+assembles this response after isolated execution. Provision its checkout and
+artifact validation separately and keep the coordinator credentials outside the
+grading environment.

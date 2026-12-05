@@ -183,8 +183,9 @@ def start_gitlab_run(app: CustomFlask, course_name: str) -> ResponseReturnValue:
         abort(HTTPStatus.NOT_FOUND, "Registered push not found")
     if push.course_name != course_name or push.provider != "gitlab":
         abort(HTTPStatus.NOT_FOUND, "Registered push not found")
-    if app.storage_api.get_submission_archive(push.push_id).state is not ArchiveState.READY:
-        abort(HTTPStatus.CONFLICT, "The student revision has not been archived")
+    archive_state = app.storage_api.get_submission_archive(push.push_id).state
+    if archive_state is not ArchiveState.READY:
+        return {"error": "archive_not_ready", "archive_state": archive_state.value}, HTTPStatus.CONFLICT
     try:
         run_url = rms_api.verify_submission_pipeline(push.repository_id, data.pipeline_id, push.revision_sha)
         registration = RunRegistration(
@@ -203,7 +204,13 @@ def start_gitlab_run(app: CustomFlask, course_name: str) -> ResponseReturnValue:
     credentials = {
         task: issue_submission_report_token(app.secret_key, course_name, run_id, task) for task in registration.tasks
     }
-    return {"run_id": run_id, "task_credentials": credentials}, HTTPStatus.OK, {"Cache-Control": "no-store"}
+    response = {
+        "run_id": run_id,
+        "task_credentials": credentials,
+        "revision_sha": push.revision_sha,
+        "repository_id": push.repository_id,
+    }
+    return response, HTTPStatus.OK, {"Cache-Control": "no-store"}
 
 
 def finish_gitlab_run(app: CustomFlask, course_name: str, run_id: int) -> ResponseReturnValue:
