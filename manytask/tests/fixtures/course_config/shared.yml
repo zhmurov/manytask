@@ -1,0 +1,32 @@
+version: 1
+status: in_progress
+settings:
+  course_name: config-contract
+  gitlab_base_url: https://gitlab.example.test
+  public_repo: config-contract/public
+  students_group: config-contract/students
+ui:
+  task_url_template: https://gitlab.example.test/$GROUP_NAME/$TASK_NAME
+  links:
+    Course: https://example.test/course
+rms:
+  ci_config_path: .gitlab-ci.yml@config-contract/public
+deadlines:
+  timezone: Europe/Moscow
+  deadlines: hard
+  max_submissions: 3
+  submission_penalty: 0.1
+  schedule:
+    - group: exercise
+      start: 2026-01-10 09:00:00
+      steps:
+        0.5: 2026-01-12 09:00:00
+      end: P10D
+      tasks:
+        - task: exercise
+          score: 100
+          min_score: 40
+          is_large: true
+        - task: extra
+          score: 10
+          enabled: false
