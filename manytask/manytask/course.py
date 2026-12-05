@@ -63,6 +63,7 @@ class CourseRepository:
     id: str
     path: str
     url: str
+    provisioning_id: str | None = None
 
 
 @dataclass(frozen=True)

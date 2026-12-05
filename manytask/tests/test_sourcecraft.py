@@ -462,3 +462,29 @@ def test_retry_private_sourcecraft_repo_requires_provisioning_marker(sourcecraft
     with patch.object(sourcecraft_api, "_request", side_effect=responses):
         with pytest.raises(RmsApiException, match="another resource"):
             sourcecraft_api.create_private_repo(*method_args, provisioning_id="op-2")
+
+
+def test_cleanup_only_deletes_a_pinned_and_owned_sourcecraft_repository(sourcecraft_api: SourceCraftApi) -> None:
+    from manytask.course import CourseRepository
+
+    repository = CourseRepository("private-id", f"{TEST_ORG}/private", "https://example.test", "op")
+    shared = {
+        "id": repository.id,
+        "visibility": "private",
+        "slug": "private",
+        "organization": {"slug": TEST_ORG},
+        "description": "shared",
+    }
+    with patch.object(sourcecraft_api, "_request", return_value=_make_response(HTTPStatus.OK, shared)) as request:
+        with pytest.raises(RmsApiException, match="cannot prove"):
+            sourcecraft_api.delete_owned_course_repository(repository)
+        request.assert_called_once_with("GET", "repos/id:private-id")
+
+    owned = {**shared, "description": "Manytask course creation op"}
+    with patch.object(
+        sourcecraft_api,
+        "_request",
+        side_effect=[_make_response(HTTPStatus.OK, owned), _make_response(HTTPStatus.NO_CONTENT)],
+    ) as request:
+        sourcecraft_api.delete_owned_course_repository(repository)
+        request.assert_called_with("DELETE", "repos/id:private-id")

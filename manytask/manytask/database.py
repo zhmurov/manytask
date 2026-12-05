@@ -700,6 +700,25 @@ class DataBaseApi(StorageApi):
             session.commit()
             return progress
 
+    def archive_course(self, course_name: str) -> bool:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None or course.provisioning is not None:
+                return False
+            course.status = CourseStatus.FINISHED
+            session.commit()
+            return True
+
+    def delete_archived_course_repository(self, course_name: str, remove: Callable[[AppCourse], None]) -> bool:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None or course.status is not CourseStatus.FINISHED or not course.private_repo:
+                return False
+            remove(course.to_app_course())
+            course.private_repo = None
+            session.commit()
+            return True
+
     def edit_course(
         self,
         settings_config: AppCourseConfig,

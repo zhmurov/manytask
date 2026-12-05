@@ -40,6 +40,7 @@ from .database import (
     UserIdentityConflictError,
 )
 from .main import CustomFlask
+from .sourcecraft import SourceCraftApi
 from .utils.flask import check_if_current_user_is_instance_admin, get_courses, has_role
 from .utils.generic import (
     check_course_creation_namespace_permission,
@@ -1049,6 +1050,49 @@ def edit_course(course_name: str) -> ResponseReturnValue:
         eligible_course_admins=eligible_course_admins,
         rms=app.app_config.rms,
     )
+
+
+@instance_admin_bp.post("/courses/<course_name>/archive-sourcecraft")
+@requires_course_admin
+def archive_sourcecraft_course(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    if not isinstance(app.rms_api, SourceCraftApi):
+        abort(HTTPStatus.NOT_IMPLEMENTED)
+    try:
+        validate_csrf(request.form.get("csrf_token"))
+    except ValidationError:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid CSRF token")
+    if not app.storage_api.archive_course(course_name):
+        abort(HTTPStatus.CONFLICT, "The course has no completed provisioning to archive")
+    flash("Course archived in Manytask. Repository history remains available.", "success")
+    return redirect(url_for("instance_admin.edit_course", course_name=course_name))
+
+
+@instance_admin_bp.post("/courses/<course_name>/delete-owned-sourcecraft-repository")
+@requires_course_admin
+def delete_owned_sourcecraft_repository(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    rms = app.rms_api
+    if not isinstance(rms, SourceCraftApi):
+        abort(HTTPStatus.NOT_IMPLEMENTED)
+    try:
+        validate_csrf(request.form.get("csrf_token"))
+    except ValidationError:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid CSRF token")
+
+    def remove(course: Course) -> None:
+        repository = course.private_repo
+        if repository is None or request.form.get("confirmation_path") != repository.path:
+            abort(HTTPStatus.BAD_REQUEST, "Type the full private repository path to confirm")
+        rms.delete_owned_course_repository(repository)
+
+    try:
+        if not app.storage_api.delete_archived_course_repository(course_name, remove):
+            abort(HTTPStatus.CONFLICT, "Archive the course and verify its linked private repository first")
+    except RmsApiException as error:
+        abort(HTTPStatus.CONFLICT, str(error))
+    flash("Owned private repository removed.", "success")
+    return redirect(url_for("instance_admin.edit_course", course_name=course_name))
 
 
 @instance_admin_bp.post("/courses/<course_name>/delete")

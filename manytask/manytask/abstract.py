@@ -205,6 +205,12 @@ class StorageApi(ABC):
         ...
 
     @abstractmethod
+    def archive_course(self, course_name: str) -> bool: ...
+
+    @abstractmethod
+    def delete_archived_course_repository(self, course_name: str, remove: Callable[[Course], None]) -> bool: ...
+
+    @abstractmethod
     def update_course(
         self,
         course_name: str,
