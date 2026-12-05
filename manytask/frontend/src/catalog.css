@@ -1,0 +1,178 @@
+@font-face {
+  font-family: 'Montserrat';
+  src: url('./brand/Montserrat-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Montserrat';
+  src: url('./brand/Montserrat-SemiBold.woff2') format('woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Nunito Sans';
+  src: url('./brand/NunitoSans-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Nunito Sans';
+  src: url('./brand/NunitoSans-SemiBold.woff2') format('woff2');
+  font-weight: 600;
+  font-display: swap;
+}
+
+#gravity-catalog[hidden], #catalog-jinja[hidden] {
+  display: none !important;
+}
+
+#gravity-catalog {
+  inline-size: 100%;
+}
+
+.catalog-pilot {
+  --catalog-paper: #fffdf8;
+  --catalog-ink: #202b35;
+  --catalog-muted: #53616b;
+  --catalog-line: #d9deda;
+  --catalog-link: #24697b;
+  --catalog-brand: #17c3b2;
+
+  --g-font-family-sans: 'Nunito Sans', system-ui, sans-serif;
+  --g-color-base-background: var(--catalog-paper);
+  --g-color-text-primary: var(--catalog-ink);
+  --g-color-text-secondary: var(--catalog-muted);
+  --g-color-base-brand: var(--catalog-brand);
+  --g-color-base-brand-hover: #63dfcf;
+  --g-color-text-brand-contrast: #202b35;
+
+  box-sizing: border-box;
+  width: min(100%, 56rem);
+  margin: 0 auto;
+  padding: clamp(1rem, 3vw, 2rem);
+  color: var(--catalog-ink);
+  background: var(--catalog-paper);
+  font: 400 1rem/1.5 var(--g-font-family-sans);
+  font-synthesis: none;
+  border-radius: 0 0 16px 16px;
+  overflow-wrap: anywhere;
+}
+
+[data-bs-theme="dark"] .catalog-pilot {
+  --catalog-paper: #202b35;
+  --catalog-ink: #fffdf8;
+  --catalog-muted: #bdc9cb;
+  --catalog-line: #45545c;
+  --catalog-link: #63dfcf;
+}
+
+.catalog-pilot h1 {
+  font: 400 clamp(1.75rem, 4vw, 2.5rem)/1.2 'Montserrat', system-ui, sans-serif;
+  margin: 1.5rem 0 1rem;
+}
+
+.catalog-header img {
+  display: block;
+  width: min(19.375rem, 58vw);
+  height: auto;
+}
+
+.catalog-pilot a {
+  color: var(--catalog-link);
+  text-underline-offset: 0.18em;
+}
+
+.catalog-pilot :focus-visible {
+  outline: 3px solid var(--catalog-link);
+  outline-offset: 3px;
+}
+
+body:has(#gravity-catalog:not([hidden])) .nav-user-menu,
+body:has(#gravity-catalog:not([hidden])) .dropdown-menu {
+  font-family: 'Montserrat', system-ui, sans-serif;
+}
+
+body:has(#gravity-catalog:not([hidden])) .nav-user-menu:focus-visible {
+  outline: 3px solid #24697b;
+  outline-offset: 3px;
+}
+
+[data-bs-theme="dark"] body:has(#gravity-catalog:not([hidden])) .nav-user-menu:focus-visible {
+  outline-color: #63dfcf;
+}
+
+.catalog-pilot section, .catalog-pilot form {
+  margin-block-start: 1.5rem;
+}
+
+.catalog-list {
+  list-style: none;
+  padding: 0;
+  margin: .75rem 0 0;
+}
+
+.catalog-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 .75rem;
+  padding: .75rem 0;
+  border-bottom: 1px solid var(--catalog-line);
+}
+
+.catalog-status, .catalog-pilot label {
+  color: var(--catalog-muted);
+}
+
+.catalog-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+
+.catalog-controls label {
+  display: grid;
+  gap: .25rem;
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.catalog-controls select {
+  min-height: 28px;
+  padding: 0 .5rem;
+  font: inherit;
+  color: var(--catalog-ink);
+  border: 1px solid var(--catalog-muted);
+  background: var(--catalog-paper);
+  border-radius: 6px;
+}
+
+.catalog-table {
+  overflow: auto;
+  margin: 1rem 0 .5rem;
+}
+
+.catalog-table table {
+  width: 100%;
+  min-width: min-content;
+  text-align: left;
+}
+
+.catalog-table th,
+.catalog-table td {
+  padding: .5rem;
+  border-bottom: 1px solid var(--catalog-line);
+}
+
+@media (max-width: 480px) {
+  .catalog-pilot button, .catalog-pilot select, .catalog-pilot input {
+    min-height: 44px;
+  }
+}
