@@ -727,25 +727,42 @@ class DataBaseApi(StorageApi):
                 raise SubmissionConflict("Provider run key already identifies a different run")
             return run.id
 
+    @staticmethod
+    def _registered_push_query() -> Select[tuple[models.SubmissionPush, str, str]]:
+        return (
+            select(models.SubmissionPush, models.Course.name, models.User.rms_id)
+            .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+            .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+            .join(models.User, models.UserOnCourse.user_id == models.User.id)
+        )
+
+    @staticmethod
+    def _registered_push(push: models.SubmissionPush, course_name: str, rms_user_id: str) -> RegisteredPush:
+        return RegisteredPush(
+            push.id,
+            push.provider,
+            push.event_id,
+            push.repository_id,
+            push.revision_sha,
+            push.before_sha,
+            course_name,
+            rms_user_id,
+        )
+
     def get_registered_push(self, push_id: int) -> RegisteredPush:
         with self._session_create() as session:
-            push, course_name, rms_user_id = session.execute(
-                select(models.SubmissionPush, models.Course.name, models.User.rms_id)
-                .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
-                .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
-                .join(models.User, models.UserOnCourse.user_id == models.User.id)
-                .where(models.SubmissionPush.id == push_id)
-            ).one()
-            return RegisteredPush(
-                push.id,
-                push.provider,
-                push.event_id,
-                push.repository_id,
-                push.revision_sha,
-                push.before_sha,
-                course_name,
-                rms_user_id,
-            )
+            row = session.execute(self._registered_push_query().where(models.SubmissionPush.id == push_id)).one()
+            return self._registered_push(*row)
+
+    def find_registered_push(self, provider: str, event_id: str) -> RegisteredPush | None:
+        with self._session_create() as session:
+            row = session.execute(
+                self._registered_push_query().where(
+                    models.SubmissionPush.provider == provider,
+                    models.SubmissionPush.event_id == event_id,
+                )
+            ).one_or_none()
+            return self._registered_push(*row) if row is not None else None
 
     def finish_submission_run(
         self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
