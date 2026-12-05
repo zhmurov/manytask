@@ -51,6 +51,8 @@ from .submission_contract import (
     ArchiveObject,
     ArchiveState,
     ProviderPush,
+    RegisteredPush,
+    RunCompletion,
     RunRegistration,
     ScopedSubmissionReport,
     SubmissionArchive,
@@ -724,6 +726,50 @@ class DataBaseApi(StorageApi):
             elif any(getattr(run, field) != value for field, value in values.items()):
                 raise SubmissionConflict("Provider run key already identifies a different run")
             return run.id
+
+    def get_registered_push(self, push_id: int) -> RegisteredPush:
+        with self._session_create() as session:
+            push, course_name, rms_user_id = session.execute(
+                select(models.SubmissionPush, models.Course.name, models.User.rms_id)
+                .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+                .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+                .join(models.User, models.UserOnCourse.user_id == models.User.id)
+                .where(models.SubmissionPush.id == push_id)
+            ).one()
+            return RegisteredPush(
+                push.id,
+                push.provider,
+                push.event_id,
+                push.repository_id,
+                push.revision_sha,
+                push.before_sha,
+                course_name,
+                rms_user_id,
+            )
+
+    def finish_submission_run(
+        self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
+    ) -> datetime:
+        with self._session_create() as session, session.begin():
+            run = session.scalars(
+                select(models.SubmissionRun)
+                .join(models.SubmissionPush, models.SubmissionRun.push_id == models.SubmissionPush.id)
+                .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+                .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+                .where(
+                    models.SubmissionRun.id == run_id,
+                    models.Course.name == course_name,
+                    models.SubmissionPush.provider == provider,
+                )
+                .with_for_update(of=models.SubmissionRun)
+            ).one()
+            if run.completed_at is None:
+                run.outcome = completion.outcome
+                run.failure_stage = completion.failure_stage
+                run.completed_at = datetime.now(timezone.utc)
+            elif (run.outcome, run.failure_stage) != (completion.outcome, completion.failure_stage):
+                raise SubmissionConflict("The run already has a different terminal outcome")
+            return run.completed_at
 
     def get_submission_report_scope(self, course_name: str, run_id: int, task_name: str) -> ScopedSubmissionReport:
         with self._session_create() as session:

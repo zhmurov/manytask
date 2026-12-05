@@ -13,6 +13,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from flask import abort, request
+from flask.typing import ResponseReturnValue
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import NoResultFound
 
 from .abstract import RmsApiException
@@ -20,11 +22,34 @@ from .glab import GitLabApi
 from .main import CustomFlask
 from .revision_snapshot import RevisionUnavailable
 from .submission_archive import archive_submission
-from .submission_contract import ArchiveState, ProviderPush, SubmissionConflict, SubmissionScopeError
+from .submission_auth import issue_submission_report_token
+from .submission_contract import (
+    ArchiveState,
+    ProviderPush,
+    RunCompletion,
+    RunOutcome,
+    RunRegistration,
+    SubmissionConflict,
+    SubmissionScopeError,
+)
 
 _FETCH_TIMEOUT = 30
 _PROJECT_ID = re.compile(r"[1-9][0-9]{0,18}")
 _SHA = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
+
+
+class GitLabRunRequest(BaseModel):
+    push_id: int = Field(gt=0, lt=2**31)
+    pipeline_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    run_id: str = Field(min_length=1, max_length=255)
+    tasks: list[str] = Field(max_length=1000)
+    config_version: str
+    checker_version: str
+
+
+class GitLabRunCompletion(BaseModel):
+    outcome: RunOutcome
+    failure_stage: str | None = None
 
 
 @contextmanager
@@ -134,3 +159,64 @@ def receive_gitlab_push(app: CustomFlask, course_name: str) -> tuple[dict[str, s
             archived = app.storage_api.store_submission_archive(push_id, ArchiveState.UNAVAILABLE)
 
     return {"push_id": push_id, "archive_state": archived.state.value}, HTTPStatus.ACCEPTED
+
+
+def _trusted_reporter(app: CustomFlask) -> GitLabApi:
+    token = os.environ.get("MANYTASK_GITLAB_SUBMISSION_REPORTER_TOKEN", "")
+    scheme, _, supplied = request.headers.get("Authorization", "").partition(" ")
+    if not token or scheme.lower() != "bearer" or not secrets.compare_digest(token.encode(), supplied.encode()):
+        abort(HTTPStatus.FORBIDDEN, "Invalid GitLab reporter credential")
+    if not isinstance(app.rms_api, GitLabApi):
+        abort(HTTPStatus.SERVICE_UNAVAILABLE, "GitLab reporting is disabled")
+    return app.rms_api
+
+
+def start_gitlab_run(app: CustomFlask, course_name: str) -> ResponseReturnValue:
+    rms_api = _trusted_reporter(app)
+    try:
+        data = GitLabRunRequest.model_validate(request.get_json())
+    except ValidationError:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid GitLab run registration")
+    try:
+        push = app.storage_api.get_registered_push(data.push_id)
+    except NoResultFound:
+        abort(HTTPStatus.NOT_FOUND, "Registered push not found")
+    if push.course_name != course_name or push.provider != "gitlab":
+        abort(HTTPStatus.NOT_FOUND, "Registered push not found")
+    if app.storage_api.get_submission_archive(push.push_id).state is not ArchiveState.READY:
+        abort(HTTPStatus.CONFLICT, "The student revision has not been archived")
+    try:
+        run_url = rms_api.verify_submission_pipeline(push.repository_id, data.pipeline_id, push.revision_sha)
+        registration = RunRegistration(
+            data.run_id, tuple(data.tasks), data.config_version, data.checker_version, run_url
+        )
+        run_id = app.storage_api.start_submission_run(push.push_id, registration)
+    except RmsApiException:
+        abort(HTTPStatus.FORBIDDEN, "GitLab pipeline does not match the push")
+    except SubmissionConflict:
+        abort(HTTPStatus.CONFLICT, "GitLab run metadata conflicts with the journal")
+    except ValueError:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid pipeline metadata")
+
+    if not app.secret_key:
+        abort(HTTPStatus.SERVICE_UNAVAILABLE, "Scoped report credentials are disabled")
+    credentials = {
+        task: issue_submission_report_token(app.secret_key, course_name, run_id, task) for task in registration.tasks
+    }
+    return {"run_id": run_id, "task_credentials": credentials}, HTTPStatus.OK, {"Cache-Control": "no-store"}
+
+
+def finish_gitlab_run(app: CustomFlask, course_name: str, run_id: int) -> ResponseReturnValue:
+    _trusted_reporter(app)
+    try:
+        data = GitLabRunCompletion.model_validate(request.get_json())
+        completion = RunCompletion(data.outcome, data.failure_stage)
+    except ValueError:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid GitLab run completion")
+    try:
+        completed_at = app.storage_api.finish_submission_run(course_name, run_id, completion, provider="gitlab")
+    except NoResultFound:
+        abort(HTTPStatus.NOT_FOUND, "Registered run not found")
+    except SubmissionConflict:
+        abort(HTTPStatus.CONFLICT, "This run already has a different completion")
+    return {"run_id": run_id, "outcome": data.outcome.value, "completed_at": completed_at.isoformat()}

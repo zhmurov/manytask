@@ -101,8 +101,42 @@ class SubmissionArchive:
     state: ArchiveState
     object: ArchiveObject | None = None
 
+
 @dataclass(frozen=True)
 class ScopedSubmissionReport:
     run_id: int
     rms_user_id: str
     submit_time: datetime
+
+
+class RunOutcome(StrEnum):
+    SUCCESS = "success"
+    BUILD_ERROR = "build_error"
+    INCORRECT = "incorrect"
+    TIMEOUT = "timeout"
+    CANCELED = "canceled"
+    INFRASTRUCTURE_ERROR = "infrastructure_error"
+
+
+@dataclass(frozen=True)
+class RunCompletion:
+    outcome: RunOutcome
+    failure_stage: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.failure_stage is not None:
+            _validate_metadata(self.failure_stage)
+        if self.outcome is RunOutcome.SUCCESS and self.failure_stage is not None:
+            raise ValueError("A successful run has no failed stage")
+
+
+@dataclass(frozen=True)
+class RegisteredPush:
+    push_id: int
+    provider: str
+    event_id: str
+    repository_id: str
+    revision_sha: str
+    before_sha: str | None
+    course_name: str
+    rms_user_id: str
