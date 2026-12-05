@@ -205,7 +205,7 @@ jobs:
       - name: Test (make run-mr-reviewer-tests)
         working-directory: mr-reviewer
         env:
-          MANYTASK_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          MANYTASK_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
         run: make run-mr-reviewer-tests
 
   build-docker:
