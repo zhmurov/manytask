@@ -512,6 +512,8 @@ def test_cleanup_only_deletes_a_pinned_and_owned_sourcecraft_repository(sourcecr
     ) as request:
         sourcecraft_api.delete_owned_course_repository(repository)
         request.assert_called_with("DELETE", "repos/id:private-id")
+
+
 def test_sourcecraft_initial_history_accepts_next_release(sourcecraft_api: SourceCraftApi, tmp_path: Path) -> None:
     def git(directory: Path, *args: str) -> str:
         return subprocess.check_output(
@@ -586,6 +588,8 @@ def test_revoke_only_roles_for_verified_user_and_pending_invitation(sourcecraft_
     with patch.object(sourcecraft_api, "_request", side_effect=responses) as request:
         sourcecraft_api.change_student_repository_role("permanent-id", TEST_RMS_ID, revoke=True)
     request.assert_called_with("POST", "repos/id:permanent-id/roles/remove", json={"subject_roles": [owned, pending]})
+
+
 def test_signup_identity_never_falls_back_to_matching_slug(sourcecraft_api: SourceCraftApi) -> None:
     with (
         patch.object(sourcecraft_api, "_get_cloud_id_by_yandex_login", side_effect=RmsApiException("missing")),
@@ -594,6 +598,15 @@ def test_signup_identity_never_falls_back_to_matching_slug(sourcecraft_api: Sour
     ):
         sourcecraft_api.get_rms_user_for_auth_login(YANDEX_LOGIN)
     profile.assert_not_called()
+
+
 def test_branch_settings_require_sourcecraft_policy_configuration(sourcecraft_api: SourceCraftApi) -> None:
     with pytest.raises(RmsApiException, match=r"\.sourcecraft/branches\.yaml"):
         sourcecraft_api.ensure_project_settings("project", TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES)
+
+
+def test_copy_history_normalizes_documented_sourcecraft_clone_url(sourcecraft_api: SourceCraftApi) -> None:
+    raw_url = f"https://git@git.sourcecraft.dev/{TEST_ORG}/student.git"
+    assert sourcecraft_api._git_https_url({"slug": "student", "clone_url": {"https": raw_url}}) == raw_url.replace(
+        "git@", "", 1
+    )
