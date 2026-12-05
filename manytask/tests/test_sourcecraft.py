@@ -594,3 +594,6 @@ def test_signup_identity_never_falls_back_to_matching_slug(sourcecraft_api: Sour
     ):
         sourcecraft_api.get_rms_user_for_auth_login(YANDEX_LOGIN)
     profile.assert_not_called()
+def test_branch_settings_require_sourcecraft_policy_configuration(sourcecraft_api: SourceCraftApi) -> None:
+    with pytest.raises(RmsApiException, match=r"\.sourcecraft/branches\.yaml"):
+        sourcecraft_api.ensure_project_settings("project", TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES)

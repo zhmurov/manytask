@@ -597,11 +597,9 @@ class SourceCraftApi(RmsApi):
         ci_config_path: str,
         protected_branches: list[ProtectedBranchSettings],
     ) -> bool:
-        logger.debug(
-            "SourceCraft: CI config path cannot be overridden and branch protection is declared "
-            "in .sourcecraft/branches.yaml in the repo; nothing to do"
+        raise RmsApiException(
+            "SourceCraft branch protection is managed in .sourcecraft/branches.yaml or the organization policy"
         )
-        return False
 
     def create_project(
         self,

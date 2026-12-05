@@ -72,6 +72,9 @@
                     <label for="default_branch" class="form-label">{{ labels.default_branch_label }}</label>
                     <input type="text" class="form-control" id="default_branch" name="default_branch" value="main" required>
                 </div>
+                {% if rms == 'sourcecraft' %}
+                    {% include '_sourcecraft_branch_policy.html' %}
+                {% endif %}
                 {% if rms in ('gitlab', 'sourcecraft') %}
                 <div class="mb-3" id="existing-private-repo-options">
                     <label for="existing_private_repo" class="form-label">Existing private repository</label>
