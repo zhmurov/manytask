@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -12,128 +11,14 @@ from checker.course import Course
 from checker.exceptions import BadConfig, BadStructure
 from checker.exporter import Exporter
 
-T_GENERATE_FILE_STRUCTURE = Callable[[dict[str, Any], Path | None], Path]
+from tests.exporter_fixtures import (
+    ExporterTree,
+    T_GENERATE_FILE_STRUCTURE,
+    assert_files_in_folder,
+)
 
 
-def assert_files_in_folder(folder: Path, expected_files: list[str]) -> None:
-    # check if all expected files are in folder
-    for file in expected_files:
-        assert (folder / file).exists(), f"File {file} not found in {folder}"
-    # check no other files are in folder
-    for file in folder.glob("**/*"):
-        if file.is_dir():
-            continue
-        assert str(file.relative_to(folder)) in expected_files, f"File {file.relative_to(folder)} not expected"
-
-
-class TestExporterOnSimple:
-    @pytest.fixture()
-    def simple_deadlines(self) -> ManytaskConfig:
-        return ManytaskConfig(
-            version=1,
-            settings={
-                "course_name": "test",
-                "gitlab_base_url": "https://google.com",
-                "public_repo": "public",
-                "students_group": "students",
-            },
-            ui={"task_url_template": "https://example.com/$GROUP_NAME/$TASK_NAME"},
-            deadlines={
-                "timezone": "Europe/Berlin",
-                "schedule": [
-                    {
-                        "group": "no_folder_group",
-                        "enabled": True,
-                        "start": "2021-01-01 00:00:00",
-                        "end": "200d",
-                        "tasks": [
-                            {"task": "task1", "score": 1},
-                            {"task": "task2", "score": 1},
-                        ],
-                    },
-                ],
-            },
-        )
-
-    @pytest.fixture()
-    def simple_structure(self) -> CheckerStructureConfig:
-        return CheckerStructureConfig(
-            ignore_patterns=[".ignore_me"],
-            private_patterns=[".*"],
-            public_patterns=["public*"],
-        )
-
-    @pytest.fixture()
-    def simple_export_config(self) -> CheckerExportConfig:
-        return CheckerExportConfig(
-            destination="https://example.com",
-            templates="search_or_create",
-        )
-
-    @pytest.fixture()
-    def simple_private_folder(self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE) -> Path:
-        layout = {
-            "task1": {
-                ".task.yml": "version: 1\nstructure:\n    ignore_patterns: [extra_ignore_me]\n",
-                "test.txt": "Some SOLUTION BEGIN\nHello\nSOLUTION END\n",
-                "public_file.py": "print('Hello')\n",
-                "extra_ignore_me": "",
-            },
-            "task2": {
-                ".task.yml": "",
-                "test.txt": "Some",
-                "test.txt.template": "Will replace the file",
-                ".private.file": "private\n",
-            },
-            ".ignore_me": "",
-            "just_file": "hey",
-            ".private.file": "private\n",
-            "public_folder": {"file_in_public_folder": "file"},
-            "public_file.py": "print('Hello')\n",
-        }
-        generate_file_structure(layout, Path(tmpdir / "repository"))
-        return Path(tmpdir / "repository")
-
-    @pytest.fixture()
-    def simple_student_folder(self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE) -> Path:
-        layout = {
-            "task1": {
-                "test.txt": "Some Changes",
-                "public_file.py": "print('Hello LOL this too')\n",
-            },
-            "task2": {"test.txt": "Student changed it"},
-            "just_file": "hey",
-            "public_folder": {"file_in_public_folder": "try to change"},
-            "public_file.py": "print('Hello')\n",
-        }
-        generate_file_structure(layout, Path(tmpdir / "student"))
-        return Path(tmpdir / "student")
-
-    @pytest.fixture()
-    def simple_export_folder(self, tmpdir: Path) -> Path:
-        return Path(tmpdir / "export")
-
-    @pytest.fixture()
-    def simple_exporter(
-        self,
-        tmpdir: Path,
-        simple_private_folder: Path,
-        simple_student_folder: Path,
-        simple_deadlines: ManytaskConfig,
-        simple_structure: CheckerStructureConfig,
-        simple_export_config: CheckerExportConfig,
-    ) -> Exporter:
-        course = Course(
-            manytask_config=simple_deadlines,
-            repository_root=simple_student_folder,
-            reference_root=simple_private_folder,
-        )
-        return Exporter(
-            course,
-            simple_structure,
-            simple_export_config,
-        )
-
+class TestExporterOnSimple(ExporterTree):
     def test_simple_validate_ok(self, tmpdir: Path, simple_exporter: Exporter) -> None:
         simple_exporter.validate()
 
@@ -273,17 +158,21 @@ class TestExporterOnSimple:
         simple_export_folder: Path,
         file_content: str,
     ) -> None:
-        simple_exporter.export_config.templates = CheckerExportConfig.TemplateType.CREATE
+        simple_exporter.export_config.templates = (
+            CheckerExportConfig.TemplateType.CREATE
+        )
 
         # remove .template and write comment-style template
         (simple_private_folder / "task2" / "test.txt.template").unlink()
-        (simple_private_folder / "task2" / "test.txt").write_text(file_content, encoding="utf-8")
+        (simple_private_folder / "task2" / "test.txt").write_text(
+            file_content, encoding="utf-8"
+        )
 
         with pytest.raises(BadStructure) as exc_info:
             simple_exporter.validate()
-        assert "invalid template comments" in str(exc_info.value) or "does not have template comments" in str(
+        assert "invalid template comments" in str(
             exc_info.value
-        )
+        ) or "does not have template comments" in str(exc_info.value)
 
     # TODO: ignore_templates tests
     @pytest.mark.parametrize(
@@ -380,7 +269,9 @@ class TestExporterOnSimple:
         # use other directory, not original Exporter one
         generate_file_structure(file_structure, root=Path(tmpdir / "test_data"))
 
-        excluded_paths = simple_exporter._search_for_exclude_due_to_templates(Path(tmpdir / "test_data"), False)
+        excluded_paths = simple_exporter._search_for_exclude_due_to_templates(
+            Path(tmpdir / "test_data"), False
+        )
         assert sorted(excluded_paths) == sorted(expected_excluded_paths)
 
     @pytest.mark.parametrize(
@@ -449,7 +340,9 @@ class TestExporterOnSimple:
     ) -> None:
         # set .template as empty file/folder will delete original file
         if is_file:
-            (simple_private_folder / "task2" / "test.txt.template").write_text("", encoding="utf-8")
+            (simple_private_folder / "task2" / "test.txt.template").write_text(
+                "", encoding="utf-8"
+            )
         else:
             (simple_private_folder / "task2" / "test.txt.template").unlink()
             (simple_private_folder / "task2" / "test.txt.template").mkdir()
@@ -483,19 +376,25 @@ class TestExporterOnSimple:
 
         # make template folder or file
         if is_source_file:
-            Path(simple_private_folder / "task2" / "test.txt.template").write_text("NEW TEXT", encoding="utf-8")
-        else:
-            Path(simple_private_folder / "task2" / "test.txt.template").mkdir()
-            Path(simple_private_folder / "task2" / "test.txt.template" / "new_file.txt").write_text(
+            Path(simple_private_folder / "task2" / "test.txt.template").write_text(
                 "NEW TEXT", encoding="utf-8"
             )
+        else:
+            Path(simple_private_folder / "task2" / "test.txt.template").mkdir()
+            Path(
+                simple_private_folder / "task2" / "test.txt.template" / "new_file.txt"
+            ).write_text("NEW TEXT", encoding="utf-8")
 
         # make original folder or file
         if is_destination_file:
-            Path(simple_private_folder / "task2" / "test.txt").write_text("OLD TEXT", encoding="utf-8")
+            Path(simple_private_folder / "task2" / "test.txt").write_text(
+                "OLD TEXT", encoding="utf-8"
+            )
         else:
             Path(simple_private_folder / "task2" / "test.txt").mkdir()
-            Path(simple_private_folder / "task2" / "test.txt" / "old_file.txt").write_text("OLD TEXT", encoding="utf-8")
+            Path(
+                simple_private_folder / "task2" / "test.txt" / "old_file.txt"
+            ).write_text("OLD TEXT", encoding="utf-8")
 
         simple_exporter._copy_files_with_config(
             simple_private_folder,
@@ -510,87 +409,17 @@ class TestExporterOnSimple:
         # regardless of original file - just copy there template
         if is_source_file:
             assert (simple_export_folder / "task2" / "test.txt").is_file()
-            assert (simple_export_folder / "task2" / "test.txt").read_text(encoding="utf-8") == "NEW TEXT"
-        else:
-            assert (simple_export_folder / "task2" / "test.txt").is_dir()
-            assert (simple_export_folder / "task2" / "test.txt" / "new_file.txt").is_file()
-            assert (simple_export_folder / "task2" / "test.txt" / "new_file.txt").read_text(
+            assert (simple_export_folder / "task2" / "test.txt").read_text(
                 encoding="utf-8"
             ) == "NEW TEXT"
-
-    def test_export_public(
-        self,
-        tmpdir: Path,
-        simple_exporter: Exporter,
-        simple_private_folder: Path,
-        simple_export_folder: Path,
-    ) -> None:
-        simple_exporter.export_public(simple_export_folder, commit=False)
-
-        assert_files_in_folder(
-            simple_export_folder.resolve(),
-            [
-                "task1/test.txt",
-                "task1/public_file.py",
-                "task2/test.txt",
-                "just_file",
-                "public_folder/file_in_public_folder",
-                "public_file.py",
-            ],
-        )
-        # check templates was resolved if needed (all here)
-        assert (simple_export_folder / "task1" / "test.txt").read_text(encoding="utf-8") == "Some TODO: Your solution\n"
-        assert (simple_export_folder / "task2" / "test.txt").read_text(encoding="utf-8") == "Will replace the file"
-
-    def test_export_public_does_not_commit_by_default(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        simple_exporter: Exporter,
-        simple_export_folder: Path,
-    ) -> None:
-        called = False
-
-        def commit_and_push(*args: object, **kwargs: object) -> None:
-            nonlocal called
-            called = True
-
-        monkeypatch.setattr(simple_exporter, "_commit_and_push_repo", commit_and_push)
-
-        simple_exporter.export_public(simple_export_folder)
-
-        assert not called
-
-    def test_export_for_testing(
-        self,
-        tmpdir: Path,
-        simple_exporter: Exporter,
-        simple_private_folder: Path,
-        simple_export_folder: Path,
-    ) -> None:
-        simple_exporter.export_for_testing(simple_export_folder)
-
-        assert_files_in_folder(
-            simple_export_folder.resolve(),
-            [
-                "task1/.task.yml",
-                "task1/test.txt",
-                "task1/public_file.py",
-                "task2/.task.yml",
-                "task2/test.txt",
-                "task2/.private.file",
-                ".private.file",
-                "just_file",
-                "public_folder/file_in_public_folder",
-                "public_file.py",
-            ],
-        )
-        # check templates was resolved if needed (non here)
-        assert (simple_export_folder / "task1" / "test.txt").read_text(encoding="utf-8") == "Some Changes"
-        assert (simple_export_folder / "task2" / "test.txt").read_text(encoding="utf-8") == "Student changed it"
-        assert (simple_export_folder / "just_file").read_text(encoding="utf-8") == "hey"
-        # overwritten to public tests
-        assert (simple_export_folder / "public_folder" / "file_in_public_folder").read_text(encoding="utf-8") == "file"
-        assert (simple_export_folder / "task1" / "public_file.py").read_text(encoding="utf-8") == "print('Hello')\n"
+        else:
+            assert (simple_export_folder / "task2" / "test.txt").is_dir()
+            assert (
+                simple_export_folder / "task2" / "test.txt" / "new_file.txt"
+            ).is_file()
+            assert (
+                simple_export_folder / "task2" / "test.txt" / "new_file.txt"
+            ).read_text(encoding="utf-8") == "NEW TEXT"
 
 
 class TestExporterIsTaskUnchanged:
@@ -626,18 +455,27 @@ class TestExporterIsTaskUnchanged:
             repository_root=student_root,
             reference_root=reference_root,
         )
-        structure = CheckerStructureConfig(ignore_patterns=[], private_patterns=[], public_patterns=["*"])
-        export_config = CheckerExportConfig(destination="https://example.com", templates=templates)
+        structure = CheckerStructureConfig(
+            ignore_patterns=[], private_patterns=[], public_patterns=["*"]
+        )
+        export_config = CheckerExportConfig(
+            destination="https://example.com", templates=templates
+        )
         return Exporter(course, structure, export_config, verbose=True)
 
     def test_empty_patterns_is_always_changed(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
             generate_file_structure,
             deadlines,
-            reference_layout={"task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}},
+            reference_layout={
+                "task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}
+            },
             student_layout={"task1": {"solution.c": "TODO"}},
             templates=CheckerExportConfig.TemplateType.SEARCH,
         )
@@ -645,13 +483,18 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", []) is False
 
     def test_no_matched_student_files_is_changed(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
             generate_file_structure,
             deadlines,
-            reference_layout={"task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}},
+            reference_layout={
+                "task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}
+            },
             student_layout={"task1": {"solution.c": "TODO"}},
             templates=CheckerExportConfig.TemplateType.SEARCH,
         )
@@ -660,13 +503,18 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["not_here.txt"]) is False
 
     def test_search_mode_template_file_identical(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
             generate_file_structure,
             deadlines,
-            reference_layout={"task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}},
+            reference_layout={
+                "task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}
+            },
             student_layout={"task1": {"solution.c": "TODO"}},
             templates=CheckerExportConfig.TemplateType.SEARCH,
         )
@@ -674,13 +522,18 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["solution.c"]) is True
 
     def test_search_mode_template_file_differs(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
             generate_file_structure,
             deadlines,
-            reference_layout={"task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}},
+            reference_layout={
+                "task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}
+            },
             student_layout={"task1": {"solution.c": "int main() { return 1; }"}},
             templates=CheckerExportConfig.TemplateType.SEARCH,
         )
@@ -688,7 +541,10 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["solution.c"]) is False
 
     def test_search_mode_template_directory_identical(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
@@ -707,7 +563,10 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["src"]) is True
 
     def test_search_mode_template_directory_differs(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
@@ -726,13 +585,18 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["src"]) is False
 
     def test_create_mode_template_comments_identical(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
             generate_file_structure,
             deadlines,
-            reference_layout={"task1": {"solution.py": "Some SOLUTION BEGIN\nHello\nSOLUTION END\n"}},
+            reference_layout={
+                "task1": {"solution.py": "Some SOLUTION BEGIN\nHello\nSOLUTION END\n"}
+            },
             student_layout={"task1": {"solution.py": "Some TODO: Your solution\n"}},
             templates=CheckerExportConfig.TemplateType.CREATE,
         )
@@ -740,13 +604,18 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["solution.py"]) is True
 
     def test_create_mode_template_comments_differ(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
             generate_file_structure,
             deadlines,
-            reference_layout={"task1": {"solution.py": "Some SOLUTION BEGIN\nHello\nSOLUTION END\n"}},
+            reference_layout={
+                "task1": {"solution.py": "Some SOLUTION BEGIN\nHello\nSOLUTION END\n"}
+            },
             student_layout={"task1": {"solution.py": "Some Changes\n"}},
             templates=CheckerExportConfig.TemplateType.CREATE,
         )
@@ -754,7 +623,10 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["solution.py"]) is False
 
     def test_no_template_compares_with_reference_file_identical(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         # reference_root already holds published content directly, e.g. output of `checker export-private`
         exporter = self._make_exporter(
@@ -769,7 +641,10 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["solution.c"]) is True
 
     def test_no_template_compares_with_reference_file_differs(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
@@ -783,13 +658,18 @@ class TestExporterIsTaskUnchanged:
         assert exporter.is_task_unchanged("task1", ["solution.c"]) is False
 
     def test_extra_student_file_with_no_published_counterpart_is_changed(
-        self, tmpdir: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE, deadlines: ManytaskConfig
+        self,
+        tmpdir: Path,
+        generate_file_structure: T_GENERATE_FILE_STRUCTURE,
+        deadlines: ManytaskConfig,
     ) -> None:
         exporter = self._make_exporter(
             tmpdir,
             generate_file_structure,
             deadlines,
-            reference_layout={"task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}},
+            reference_layout={
+                "task1": {"solution.c": "int main() {}", "solution.c.template": "TODO"}
+            },
             student_layout={"task1": {"solution.c": "TODO", "extra.txt": "new file"}},
             templates=CheckerExportConfig.TemplateType.SEARCH,
         )
@@ -799,7 +679,9 @@ class TestExporterIsTaskUnchanged:
 
 class TestExporterSharedTasks:
     @pytest.fixture()
-    def shared_exporter(self, tmp_path: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE) -> Exporter:
+    def shared_exporter(
+        self, tmp_path: Path, generate_file_structure: T_GENERATE_FILE_STRUCTURE
+    ) -> Exporter:
         reference = tmp_path / "reference"
         student = tmp_path / "student"
         generate_file_structure(
@@ -902,7 +784,9 @@ class TestExporterSharedTasks:
 
         getattr(shared_exporter, export_method)(shared_exporter.temporary_dir)
 
-        assert (shared_exporter.temporary_dir / "group/shared/alpha.py").read_text() == "published alpha"
+        assert (
+            shared_exporter.temporary_dir / "group/shared/alpha.py"
+        ).read_text() == "published alpha"
 
     @pytest.mark.parametrize("export_method", ["export_public", "export_private"])
     def test_export_public_omits_shared_folder_without_published_tasks(
@@ -916,21 +800,29 @@ class TestExporterSharedTasks:
         assert not (shared_exporter.temporary_dir / "group/shared").exists()
 
     @pytest.mark.parametrize("export_method", ["export_public", "export_private"])
-    def test_export_public_preserves_disabled_group_skip(self, shared_exporter: Exporter, export_method: str) -> None:
+    def test_export_public_preserves_disabled_group_skip(
+        self, shared_exporter: Exporter, export_method: str
+    ) -> None:
         shared_exporter.course.manytask_config.deadlines.schedule[0].enabled = False
 
         getattr(shared_exporter, export_method)(shared_exporter.temporary_dir)
 
         assert not (shared_exporter.temporary_dir / "group").exists()
 
-    @pytest.mark.parametrize("other_override", [None, CheckerStructureConfig(ignore_patterns=["different"])])
+    @pytest.mark.parametrize(
+        "other_override", [None, CheckerStructureConfig(ignore_patterns=["different"])]
+    )
     def test_shared_folder_rejects_conflicting_structure_even_for_disabled_tasks(
         self, shared_exporter: Exporter, other_override: CheckerStructureConfig | None
     ) -> None:
         tasks = shared_exporter.course.potential_tasks
-        tasks["alpha"].config.structure = CheckerStructureConfig(ignore_patterns=["same"])
+        tasks["alpha"].config.structure = CheckerStructureConfig(
+            ignore_patterns=["same"]
+        )
         tasks["beta"].config.structure = other_override
-        shared_exporter.course.manytask_config.deadlines.schedule[0].tasks[1].enabled = False
+        shared_exporter.course.manytask_config.deadlines.schedule[0].tasks[
+            1
+        ].enabled = False
 
         with pytest.raises(BadConfig, match="different structure overrides"):
             Exporter(
@@ -939,7 +831,9 @@ class TestExporterSharedTasks:
                 shared_exporter.export_config,
             )
 
-    def test_shared_folder_accepts_matching_structure(self, shared_exporter: Exporter) -> None:
+    def test_shared_folder_accepts_matching_structure(
+        self, shared_exporter: Exporter
+    ) -> None:
         for task in shared_exporter.course.potential_tasks.values():
             task.config.structure = CheckerStructureConfig(ignore_patterns=["same"])
 
@@ -949,7 +843,9 @@ class TestExporterSharedTasks:
             shared_exporter.export_config,
         )
 
-        assert exporter.sub_config_files[Path("group/shared")].ignore_patterns == ["same"]
+        assert exporter.sub_config_files[Path("group/shared")].ignore_patterns == [
+            "same"
+        ]
 
 
 class _TestExporter:
@@ -1143,8 +1039,12 @@ class _TestExporter:
         )
 
         generate_file_structure(file_structure, root=Path(tmpdir / "test_data"))
-        excluded_paths = exporter._search_for_exclude_due_to_templates(Path(tmpdir / "test_data"), False)
-        assert sorted(path_name for path_name in excluded_paths) == sorted(expected_excluded_paths)
+        excluded_paths = exporter._search_for_exclude_due_to_templates(
+            Path(tmpdir / "test_data"), False
+        )
+        assert sorted(path_name for path_name in excluded_paths) == sorted(
+            expected_excluded_paths
+        )
 
     @pytest.mark.parametrize(
         "file_content",
