@@ -14,6 +14,7 @@ from tests.constants import (
     TEST_STUDENTS_GROUP,
     TEST_USERNAME,
 )
+from tests.rms_contract import ProjectLookup, RepositoryLookupContract
 
 TEST_CI_CONFIG_PATH = f".gitlab-ci.yml@{TEST_GROUP_NAME}/{TEST_PUBLIC_REPO}"
 TEST_PROTECTED_BRANCHES = [
@@ -98,3 +99,25 @@ def test_ensure_project_settings_no_change_returns_false():
 def test_list_group_projects_unknown_group_returns_empty():
     api = MockRmsApi(GITLAB_BASE_URL)
     assert api.list_group_projects("unknown/group") == []
+
+
+class TestMockRepositoryLookup(RepositoryLookupContract):
+    @pytest.fixture
+    def project_lookup(self, request: pytest.FixtureRequest) -> ProjectLookup:
+        api = MockRmsApi(GITLAB_BASE_URL)
+        exists = bool(request.param)
+        if exists:
+            api.create_public_repo(TEST_GROUP_NAME, TEST_PUBLIC_REPO)
+        return ProjectLookup(api, TEST_PUBLIC_REPO, TEST_GROUP_NAME, exists)
+
+
+def test_creating_the_same_public_repository_preserves_its_identity() -> None:
+    api = MockRmsApi(GITLAB_BASE_URL)
+    api.create_public_repo(TEST_GROUP_NAME, TEST_PUBLIC_REPO)
+    path = f"{TEST_GROUP_NAME}/{TEST_PUBLIC_REPO}"
+    original = api.projects[path]
+
+    api.create_public_repo(TEST_GROUP_NAME, TEST_PUBLIC_REPO)
+
+    assert api.projects == {path: original}
+    assert api.projects[path] is original
