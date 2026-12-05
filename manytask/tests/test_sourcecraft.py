@@ -272,7 +272,7 @@ def test_existing_student_repo_recovery_grants_role_to_invitee(
     role_subjects: list[dict[str, str]] = []
     invitations: list[dict[str, Any]] = []
 
-    def respond(method: str, path: str, **kwargs: Any) -> httpx.Response:
+    def respond(method: str, path: str, **kwargs: Any) -> httpx.Response:  # noqa: PLR0911
         if method == "GET" and path == f"repos/{TEST_ORG}/{TEST_PUBLIC_REPO}":
             return httpx.Response(HTTPStatus.OK, json={"id": "template-repo", "default_branch": "main"})
         if method == "POST" and path == f"orgs/{TEST_ORG}/repos":
@@ -292,11 +292,16 @@ def test_existing_student_repo_recovery_grants_role_to_invitee(
             if subject["type"] == "user":
                 return httpx.Response(HTTPStatus.BAD_REQUEST, json={"error_code": error_code})
             return httpx.Response(HTTPStatus.OK)
+        if method == "GET" and path == f"orgs/{TEST_ORG}/invites":
+            return httpx.Response(HTTPStatus.OK, json={"invites": []})
         if method == "POST" and path == f"orgs/{TEST_ORG}/invites":
             invitations.append(kwargs["json"])
             return httpx.Response(
                 HTTPStatus.ACCEPTED,
-                json={"status": "success", "response": {"invites": [{"subject": {"id": "test-invitee"}}]}},
+                json={
+                    "status": "success",
+                    "response": {"invites": [{"invitee": {"id": TEST_RMS_ID}, "subject": {"id": "test-invitee"}}]},
+                },
             )
         raise AssertionError(f"Unexpected request {method} {path}")
 
@@ -462,6 +467,8 @@ def test_course_group_rejects_another_organization(sourcecraft_api: SourceCraftA
         assert sourcecraft_api.create_namespace_group("School", "school") == int(organization_id)
         with pytest.raises(RmsApiException, match="different SourceCraft organization"):
             sourcecraft_api.create_course_group(199998888333337777, "Python", "python")
+
+
 def test_sourcecraft_initial_history_accepts_next_release(sourcecraft_api: SourceCraftApi, tmp_path: Path) -> None:
     def git(directory: Path, *args: str) -> str:
         return subprocess.check_output(
@@ -519,3 +526,20 @@ def test_existing_student_slug_must_be_verified(sourcecraft_api: SourceCraftApi)
                 rms_user, TEST_STUDENTS_GROUP, TEST_PUBLIC_REPO, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
             )
     assert request.call_count == len(responses)
+
+
+def test_revoke_only_roles_for_verified_user_and_pending_invitation(sourcecraft_api: SourceCraftApi) -> None:
+    owned = {"role": "developer", "subject": {"type": "user", "id": TEST_RMS_ID}}
+    pending = {"role": "developer", "subject": {"type": "invitee", "id": "invite-for-student"}}
+    another = {"role": "developer", "subject": {"type": "user", "id": "another-user"}}
+    responses = [
+        _make_response(
+            HTTPStatus.OK,
+            {"invites": [{"invitee": {"id": TEST_RMS_ID}, "subject": pending["subject"], "status": "pending"}]},
+        ),
+        _make_response(HTTPStatus.OK, {"subject_roles": [owned, pending, another]}),
+        _make_response(HTTPStatus.OK),
+    ]
+    with patch.object(sourcecraft_api, "_request", side_effect=responses) as request:
+        sourcecraft_api.change_student_repository_role("permanent-id", TEST_RMS_ID, revoke=True)
+    request.assert_called_with("POST", "repos/id:permanent-id/roles/remove", json={"subject_roles": [owned, pending]})

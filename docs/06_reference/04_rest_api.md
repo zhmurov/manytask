@@ -20,3 +20,7 @@ However, you can implement your own checker just use the Manytask api. Note that
 The `/report` form accepts `OK` and `FAIL` verdicts. An omitted verdict defaults to `OK`.
 An `OK` report without a score uses the task maximum. A `FAIL` report keeps the existing
 score and grade and returns the existing task score, or zero when no score exists.
+
+### SourceCraft student repository access
+
+A course administrator can send `PATCH /api/<course_name>/student-repository/<user_id>/access` with `{"revoked": true}` to remove the Manytask developer role from a student's verified repository, including from a pending invitation. `user_id` is the Manytask database ID. Use `{"revoked": false}` to restore access. A revoked student cannot restore access through enrollment recovery. The same request can be retried after a provider failure. Course and namespace roles in Manytask do not grant organization-wide SourceCraft administrator privileges.

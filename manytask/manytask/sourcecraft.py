@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import grpc
 import httpx
@@ -105,7 +105,10 @@ class SourceCraftApi(RmsApi):
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         kwargs.setdefault("headers", {}).update(self._request_headers)
-        return self._client.request(method, path, **kwargs)
+        try:
+            return self._client.request(method, path, **kwargs)
+        except httpx.TransportError as error:
+            raise RmsApiException("The SourceCraft service could not be reached") from error
 
     @property
     def iam_token(self) -> str:
@@ -239,7 +242,8 @@ class SourceCraftApi(RmsApi):
     )
     def _post_repo_role(self, repo_slug: str, payload: dict[str, Any]) -> httpx.Response:
         """POST /roles with retry on transient gateway/rate-limit errors."""
-        return self._request("POST", f"repos/{self._org_slug}/{repo_slug}/roles", json=payload)
+        reference = repo_slug if repo_slug.startswith("id:") else f"{self._org_slug}/{repo_slug}"
+        return self._request("POST", f"repos/{reference}/roles", json=payload)
 
     def _add_repo_role(
         self,
@@ -278,31 +282,88 @@ class SourceCraftApi(RmsApi):
             else:
                 raise RmsApiException(f"Failed to add repo role: {response.json()}")
 
+    def _pending_invites(self, user_id: str) -> list[str]:
+        return [
+            invite["subject"]["id"]
+            for invite in self._list(f"orgs/{self._org_slug}/invites", "invites")
+            if invite.get("status") in {"creating", "pending"}
+            and invite.get("invitee", {}).get("id") == user_id
+            and invite.get("subject", {}).get("type") == "invitee"
+        ]
+
     def _invite_user(self, user_id: str) -> str:
+        pending = self._pending_invites(user_id)
+        if pending:
+            return pending[0]
         user = self.get_rms_user_by_id(user_id)
-        payload: dict[str, Any] = {
-            "invitees": [
-                {
-                    "slug": user.username,
-                }
-            ],
-        }
-        response = self._request("POST", f"orgs/{self._org_slug}/invites", json=payload)
+        if user.id != user_id:
+            raise RmsApiException("The SourceCraft invitation identity could not be verified")
+        response = self._request("POST", f"orgs/{self._org_slug}/invites", json={"invitees": [{"slug": user.username}]})
         if response.status_code != HTTPStatus.ACCEPTED:
-            raise RmsApiException(f"Failed to invite user: {response.json()}")
+            raise RmsApiException(f"Failed to invite SourceCraft user (HTTP {response.status_code})")
         data = response.json()
-        while data["status"] in ["scheduled", "in_progress"]:
+        for _attempt in range(10):
+            if data.get("status") == "success":
+                for invite in data["response"].get("invites", []):
+                    if invite.get("invitee", {}).get("id") == user_id:
+                        return str(invite["subject"]["id"])
+                break
+            if data.get("status") not in {"scheduled", "in_progress"} or not data.get("operation_id"):
+                break
             time.sleep(0.5)
-            response = self._request("GET", data["status_url"])
+            operation_id = quote(data["operation_id"], safe="")
+            response = self._request("GET", f"operations/create-invites/id:{operation_id}")
             if response.status_code != HTTPStatus.OK:
-                raise RmsApiException(f"Failed to get invite: {response.json()}")
+                break
             data = response.json()
-        if data["status"] != "success":
-            raise RmsApiException(f"Failed to invite user: {data['error']}")
-        invites = data["response"]["invites"]
-        if len(invites) == 0:
-            raise RmsApiException(f"Failed to invite user: {data['response']['errors'][0]['message']}")
-        return invites[0]["subject"]["id"]
+        raise RmsApiException("The SourceCraft invitation did not complete for this user")
+
+    def student_repository_for_role(
+        self, user: RmsUser, students_group: str, expected_id: str | None
+    ) -> tuple[str, str]:
+        slug = f"{students_group}-{normalize_string(user.username)}"
+        response = self._get_repo(slug)
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("Could not verify the student's SourceCraft repository")
+        repo = response.json()
+        repository_id = repo.get("id")
+        if (
+            not isinstance(repository_id, str)
+            or not repository_id
+            or repo.get("slug") != slug
+            or repo.get("organization", {}).get("slug") != self._org_slug
+            or repo.get("visibility") != "private"
+            or expected_id is not None
+            and repository_id != expected_id
+        ):
+            raise RmsApiException("The SourceCraft student repository identity changed")
+        if (
+            expected_id is None
+            and repo.get("description") != f"Manytask student repository for {user.id}"
+            and not self.check_user_has_repo_access(user.id, user.username, students_group)
+        ):
+            raise RmsApiException("The SourceCraft repository assignment could not be verified")
+        return repository_id, slug
+
+    def change_student_repository_role(self, repository_id: str, user_id: str, *, revoke: bool) -> None:
+        identifier = quote(repository_id, safe="")
+        if not revoke:
+            self._add_repo_role(f"id:{identifier}", "developer", user_id)
+            return
+        pending = set(self._pending_invites(user_id))
+        path = f"repos/id:{identifier}/roles"
+        remove = []
+        for binding in self._list(path, "subject_roles"):
+            subject = binding.get("subject", {})
+            kind, subject_id = subject.get("type"), subject.get("id")
+            if binding.get("role") != "developer":
+                continue
+            if kind == "user" and subject_id == user_id or kind == "invitee" and subject_id in pending:
+                remove.append(binding)
+        if remove:
+            response = self._request("POST", f"{path}/remove", json={"subject_roles": remove})
+            if response.status_code != HTTPStatus.OK:
+                raise RmsApiException(f"Could not revoke the SourceCraft repository role (HTTP {response.status_code})")
 
     def create_public_repo(
         self,
@@ -581,15 +642,15 @@ class SourceCraftApi(RmsApi):
         gitlab_group_id: int,
         rms_id: str,
     ) -> None:
-        # TODO: invite user to org?
-        return None
+        # Manytask namespace roles do not confer organization-wide administrator privileges.
+        self.create_course_group(gitlab_group_id, "", "")
 
     def remove_user_from_namespace_group(
         self,
         gitlab_group_id: int,
         rms_id: str,
     ) -> None:
-        raise NotImplementedError("remove_user_from_namespace_group method not implemented yet")
+        self.create_course_group(gitlab_group_id, "", "")
 
     def create_course_group(self, parent_group_id: int | None, course_name: str, course_slug: str) -> int:
         """Verify the organization's identity for this course's repository slug prefix."""
