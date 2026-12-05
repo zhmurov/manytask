@@ -1719,3 +1719,24 @@ def test_sourcecraft_restore_rejects_conflicting_provider_id(app, mock_gitlab_oa
         with client.session_transaction() as sess:
             assert "rms" not in sess
             assert "manytask" not in sess
+def test_sourcecraft_logout_requests_account_selection_and_restores_course(app, mock_gitlab_oauth) -> None:
+    from manytask.abstract import AuthenticatedUser, RmsUser
+
+    app.app_config.rms = "sourcecraft"
+    app.oauth = mock_gitlab_oauth
+    with (
+        app.test_client() as client,
+        patch.object(app.oauth.auth_provider, "authorize_redirect", return_value="redirect") as authorize,
+        patch.object(app.auth_api, "get_authenticated_user", return_value=AuthenticatedUser(TEST_USER_ID, "another")),
+        patch.object(app.rms_api, "get_rms_user_for_auth_login", return_value=RmsUser(TEST_RMS_ID, "another-slug", "Test")),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        assert client.get("/logout?course_name=python-course").status_code == HTTPStatus.FOUND
+        client.get("/login")
+        assert authorize.call_args.kwargs == {"force_confirm": "yes"}
+        assert client.get("/login_finish?code=fake").status_code == HTTPStatus.FOUND
+        assert client.get("/signup_finish").location == "/python-course/"
+        with client.session_transaction() as sess:
+            assert sess["auth"]["username"] == "another"
+            assert "sourcecraft_choose_account" not in sess
+            assert "sourcecraft_return_course" not in sess

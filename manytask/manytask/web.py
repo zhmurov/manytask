@@ -305,6 +305,13 @@ def _restore_existing_user_session(app: CustomFlask, stored_user: StoredUser) ->
     session.setdefault("manytask", {}).update(
         set_manytask_session(user_id=stored_user.user_id, username=stored_user.username)
     )
+    return _after_signup()
+
+
+def _after_signup() -> ResponseReturnValue:
+    course_name = session.pop("sourcecraft_return_course", None)
+    if course_name is not None:
+        return redirect(url_for("course.course_page", course_name=course_name))
     return redirect(url_for("root.index"))
 
 
@@ -386,6 +393,8 @@ def login() -> ResponseReturnValue:
     oauth: OAuth = app.oauth
 
     redirect_uri = url_for("root.login_finish", _external=True)
+    if app.app_config.rms == "sourcecraft" and session.get("sourcecraft_choose_account"):
+        return oauth.auth_provider.authorize_redirect(redirect_uri, force_confirm="yes")
     return oauth.auth_provider.authorize_redirect(redirect_uri)
 
 
@@ -396,12 +405,20 @@ def login_finish() -> ResponseReturnValue:
 
     result = handle_oauth_callback(oauth, app)
     if "auth" in session:
+        session.pop("sourcecraft_choose_account", None)
         logger.info("User %s successfully authenticated", session["auth"]["username"])
     return result
 
 
 @root_bp.route("/logout")
 def logout() -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    if app.app_config.rms == "sourcecraft":
+        session["sourcecraft_choose_account"] = True
+        course_name = request.args.get("course_name", "")
+        session.pop("sourcecraft_return_course", None)
+        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", course_name):
+            session["sourcecraft_return_course"] = course_name
     session.pop("auth", None)
     session.pop("rms", None)
     session.pop("manytask", None)
@@ -567,7 +584,7 @@ def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
 
     if valid_rms_session(session) and valid_manytask_session(session):
         logger.warning("User already has username=%s in session", session["manytask"]["username"])
-        return redirect(url_for("root.index"))
+        return _after_signup()
 
     stored_user_or_none: StoredUser | None = app.storage_api.get_stored_user_by_auth_id(
         auth_id=session["auth"]["user_auth_id"],
@@ -652,7 +669,7 @@ def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
     session.setdefault("manytask", {}).update(
         set_manytask_session(user_id=stored_user.user_id, username=stored_user.username)
     )
-    return redirect(url_for("root.index"))
+    return _after_signup()
 
 
 @course_bp.route("/create_project", methods=["GET", "POST"])
