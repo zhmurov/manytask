@@ -86,3 +86,10 @@ Use `flask api reconcile-sourcecraft-submissions COURSE DELIVERIES.jsonl` to com
 ### SourceCraft student repository access
 
 A course administrator can send `PATCH /api/<course_name>/student-repository/<user_id>/access` with `{"revoked": true}` to remove the Manytask developer role from a student's verified repository, including from a pending invitation. `user_id` is the Manytask database ID. Use `{"revoked": false}` to restore access. A revoked student cannot restore access through enrollment recovery. The same request can be retried after a provider failure. Course and namespace roles in Manytask do not grant organization-wide SourceCraft administrator privileges.
+
+Use a browser session to read `GET /api/<course_name>/submissions/<task_name>`.
+It returns the latest attempts and a `next_before_id` cursor for earlier ones. Pass
+`?before_id=<cursor>` for another page. Students see their own history. Course
+administrators can pass `?username=<student>` to open an enrolled student's history.
+The per-attempt `download_url` rechecks access and verifies the archived bytes before
+returning a private ZIP attachment.
