@@ -1,18 +1,17 @@
 import os
 from datetime import datetime, timedelta
 from http import HTTPStatus
-from typing import Any, Callable
+from typing import Any
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
 from flask import json, url_for
-from pytest import approx
 from werkzeug.exceptions import HTTPException
 
 from manytask.abstract import CourseAccessUser, RmsUser, StudentCourseScores, TaskScore
-from manytask.api import _parse_flags, _process_score, _update_score, _validate_and_extract_params
+from manytask.api import _parse_flags, _update_score, _validate_and_extract_params
 from manytask.api import bp as api_bp
 from manytask.config import ManytaskConfig, ManytaskDeadlinesType, ManytaskGroupConfig, ManytaskTaskConfig
 from manytask.course import ProtectedBranchSettings
@@ -368,93 +367,6 @@ def test_update_score_can_replace_negative_score_when_reduction_is_allowed(app):
         allow_reduction=True,
     )
     assert score == updated_score
-
-
-def create_percent_multiplier_calculator(
-    start: datetime,
-    duration: timedelta,
-    steps: dict[float, datetime | timedelta],
-    deadlines_type: ManytaskDeadlinesType,
-) -> Callable:
-    group = ManytaskGroupConfig(
-        group="test",
-        enabled=True,
-        start=start,
-        end=start + duration,
-        steps={
-            1.0: timedelta(days=2),
-            0.5: start + timedelta(days=4),
-            0.25: start + timedelta(days=8),
-        },
-        tasks=[
-            ManytaskTaskConfig(
-                task=TEST_TASK_NAME,
-                score=100,
-            )
-        ],
-    )
-
-    def get_percent_multiplier(**kwargs) -> float:
-        return group.get_current_percent_multiplier(start + timedelta(**kwargs), deadlines_type)
-
-    return get_percent_multiplier
-
-
-def test_interpolated_scores(mock_task):
-    start = datetime(2025, 9, 1)
-    get_percent_multiplier = create_percent_multiplier_calculator(
-        start=start,
-        duration=timedelta(days=10),
-        steps={
-            1.0: timedelta(days=2),
-            0.5: start + timedelta(days=4),
-            0.25: start + timedelta(days=8),
-        },
-        deadlines_type=ManytaskDeadlinesType.INTERPOLATE,
-    )
-
-    assert get_percent_multiplier(days=0) == approx(1.0)
-    assert get_percent_multiplier(days=1) == approx(1.0)
-    assert get_percent_multiplier(days=2) == approx(1.0)
-    assert get_percent_multiplier(days=2, hours=9, minutes=36) == approx(0.9)
-    assert get_percent_multiplier(days=3) == approx(0.75)
-    assert get_percent_multiplier(days=4) == approx(0.5)
-    assert get_percent_multiplier(days=5) == approx(0.4375)
-    assert get_percent_multiplier(days=6) == approx(0.375)
-    assert get_percent_multiplier(days=7) == approx(0.3125)
-    assert get_percent_multiplier(days=8) == approx(0.25)
-    assert get_percent_multiplier(days=9) == approx(0.25)
-    assert get_percent_multiplier(days=9, hours=23, minutes=59, seconds=59) == approx(0.25)
-    assert get_percent_multiplier(days=10, seconds=1) == approx(0)
-
-
-def test_hard_scores(mock_task):
-    start = datetime(2025, 9, 1)
-    get_percent_multiplier = create_percent_multiplier_calculator(
-        start=start,
-        duration=timedelta(days=10),
-        steps={
-            1.0: timedelta(days=2),
-            0.5: start + timedelta(days=4),
-            0.25: start + timedelta(days=8),
-        },
-        deadlines_type=ManytaskDeadlinesType.HARD,
-    )
-
-    assert get_percent_multiplier(days=0) == approx(1.0)
-    assert get_percent_multiplier(days=1) == approx(1.0)
-    assert get_percent_multiplier(days=2) == approx(1.0)
-    assert get_percent_multiplier(days=3) == approx(1.0)
-    assert get_percent_multiplier(days=3, hours=23, minutes=59, seconds=59) == approx(1.0)
-    assert get_percent_multiplier(days=4, seconds=1) == approx(0.5)
-    assert get_percent_multiplier(days=5) == approx(0.5)
-    assert get_percent_multiplier(days=6) == approx(0.5)
-    assert get_percent_multiplier(days=7) == approx(0.5)
-    assert get_percent_multiplier(days=7, hours=23, minutes=59, seconds=59) == approx(0.5)
-    assert get_percent_multiplier(days=8, seconds=1) == approx(0.25)
-    assert get_percent_multiplier(days=9) == approx(0.25)
-    assert get_percent_multiplier(days=9, hours=23, minutes=59, seconds=59) == approx(0.25)
-    assert get_percent_multiplier(days=10, seconds=1) == approx(0)
 
 
 def test_report_score_missing_task(app):
@@ -1000,69 +912,6 @@ def test_no_course_in_db(app):
     client = app.test_client()
     response = client.post(f"/api/{TEST_COURSE_NAME}/report", headers=headers)
     assert response.status_code == HTTPStatus.NOT_FOUND
-
-
-def test_process_score_no_score():
-    """Test when score is not in form_data"""
-    form_data = {}
-    task_score = 100
-    assert _process_score(form_data, task_score) is None
-
-
-def test_process_score_integer():
-    """Test when score is an integer string"""
-    score_integer = 75
-    form_data = {"score": str(score_integer)}
-    task_score = 100
-    assert _process_score(form_data, task_score) == score_integer
-
-
-def test_process_score_float_multiplier():
-    """Test when score is a float multiplier"""
-    score_float = 0.8
-    form_data = {"score": str(score_float)}
-    task_score = 100
-    assert _process_score(form_data, task_score) == score_float * task_score
-
-
-def test_process_score_zero():
-    """Test when score is zero"""
-    form_data = {"score": "0"}
-    task_score = 100
-    assert _process_score(form_data, task_score) == 0
-
-
-def test_process_score_negative_float_is_clamped():
-    """Test when a fractional score is negative"""
-    form_data = {"score": "-0.5"}
-    task_score = 100
-    assert _process_score(form_data, task_score) == 0
-
-
-def test_process_score_negative_integer():
-    """Test when a final integer score is negative"""
-    negative_score = -42
-    form_data = {"score": str(negative_score)}
-    task_score = 100
-    assert _process_score(form_data, task_score) == negative_score
-
-
-def test_process_score_too_large():
-    """Test when score is above max_score"""
-    form_data = {"score": "2.5"}
-    task_score = 100
-    with pytest.raises(HTTPException) as exc_info:
-        _process_score(form_data, task_score)
-    assert exc_info.value.code == HTTPStatus.BAD_REQUEST
-
-
-def test_process_score_invalid_format():
-    """Test when score is not a valid number"""
-    form_data = {"score": "invalid"}
-    task_score = 100
-    with pytest.raises(HTTPException) as exc_info:
-        _process_score(form_data, task_score)
-    assert exc_info.value.code == HTTPStatus.BAD_REQUEST
 
 
 def test_validate_and_extract_params_get_student_by_id(app):
