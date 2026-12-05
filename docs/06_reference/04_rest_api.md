@@ -65,3 +65,7 @@ the scoped credentials and records the terminal run at
 `outcome` accepts `success`, `build_error`, `incorrect`, `timeout`, `canceled` or
 `infrastructure_error`; include `failure_stage` when known. A coordinator can finish
 after a failed or canceled job even when it receives no task result.
+
+### SourceCraft push notifications
+
+Point a SourceCraft `repository.push` webhook at `POST /api/<course_name>/submissions/sourcecraft/push`. Use a signing key configured in `MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET` and a separate read credential in `MANYTASK_SOURCECRAFT_SUBMISSION_READ_TOKEN`. Manytask verifies the signed request, repository ID, and enrolled pusher before capturing the exact SHA. The response includes `push_id` and `archive_state`. Tag updates and branch deletions return 204.
