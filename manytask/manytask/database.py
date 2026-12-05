@@ -52,6 +52,7 @@ from .submission_contract import (
     ArchiveState,
     ProviderPush,
     RunRegistration,
+    ScopedSubmissionReport,
     SubmissionArchive,
     SubmissionConflict,
     SubmissionReceipt,
@@ -723,6 +724,21 @@ class DataBaseApi(StorageApi):
             elif any(getattr(run, field) != value for field, value in values.items()):
                 raise SubmissionConflict("Provider run key already identifies a different run")
             return run.id
+
+    def get_submission_report_scope(self, course_name: str, run_id: int, task_name: str) -> ScopedSubmissionReport:
+        with self._session_create() as session:
+            result = session.execute(
+                select(models.SubmissionRun, models.SubmissionPush.received_at, models.User.rms_id)
+                .join(models.SubmissionPush, models.SubmissionRun.push_id == models.SubmissionPush.id)
+                .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+                .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+                .join(models.User, models.UserOnCourse.user_id == models.User.id)
+                .where(models.SubmissionRun.id == run_id, models.Course.name == course_name)
+            ).one_or_none()
+            if result is None or task_name not in result[0].tasks:
+                raise SubmissionScopeError("The run does not accept results for this course and task")
+            _, submitted_at, rms_user_id = result
+            return ScopedSubmissionReport(run_id=run_id, rms_user_id=rms_user_id, submit_time=submitted_at)
 
     @staticmethod
     def _find_submission_retry(

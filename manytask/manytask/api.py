@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import secrets
 from datetime import datetime, timedelta
 from http import HTTPStatus
@@ -52,7 +53,8 @@ from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
 from .gitlab_submissions import receive_gitlab_push
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
-from .submission_contract import SubmissionConflict, SubmissionScopeError
+from .submission_auth import verify_submission_report_token
+from .submission_contract import ScopedSubmissionReport, SubmissionConflict, SubmissionScopeError
 from .utils.database import get_database_table_data
 from .utils.generic import (
     check_course_creation_namespace_permission,
@@ -526,11 +528,50 @@ def submit_gitlab_push(course_name: str) -> ResponseReturnValue:
     app: CustomFlask = current_app  # type: ignore
     return receive_gitlab_push(app, course_name)
 
+def _requires_report_token(f: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(f)
+    def decorated(course_name: str) -> Any:
+        run_id = _get_report_run_id()
+        if run_id is None:
+            scoped_courses = os.environ.get("MANYTASK_SCOPED_REPORT_COURSES", "").split(",")
+            if course_name in {name.strip() for name in scoped_courses}:
+                abort(HTTPStatus.FORBIDDEN, "This course requires a scoped report credential")
+            return requires_token(f)(course_name=course_name)
+
+        app: CustomFlask = current_app  # type: ignore
+        task_name = request.form.get("task", "")
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        secret = app.secret_key or ""
+        if scheme.lower() != "bearer" or not verify_submission_report_token(
+            secret, token, course_name, run_id, task_name
+        ):
+            abort(HTTPStatus.FORBIDDEN, "A valid scoped report credential is required")
+        try:
+            scope = app.storage_api.get_submission_report_scope(course_name, run_id, task_name)
+        except SubmissionScopeError as error:
+            abort(HTTPStatus.FORBIDDEN, str(error))
+        if "username" in request.form or request.form.get("user_id", scope.rms_user_id) != scope.rms_user_id:
+            abort(HTTPStatus.FORBIDDEN, "The report must use the enrolled run identity")
+        return f(course_name=course_name, scope=scope)
+
+    return decorated
+
+
+def _report_timing(
+    storage: StorageApi, course_name: str, scope: ScopedSubmissionReport | None
+) -> tuple[datetime, bool, bool]:
+    if scope is not None:
+        return scope.submit_time, True, False
+    check_deadline = request.form.get("check_deadline", "True") == "True"
+    allow_reduction = request.form.get("allow_reduction", "False") == "True"
+    submit_time = _process_submit_time(request.form.get("submit_time"), storage.get_now_with_timezone(course_name))
+    return submit_time, check_deadline, allow_reduction
+
 
 @bp.post("/report")
-@requires_token
+@_requires_report_token
 @requires_ready
-def report_score(course_name: str) -> ResponseReturnValue:
+def report_score(course_name: str, scope: ScopedSubmissionReport | None = None) -> ResponseReturnValue:
     logger.info("Score report requested course=%s", sanitize_log_data(course_name))
     app: CustomFlask = current_app  # type: ignore
     course: Course = app.storage_api.get_course(course_name)  # type: ignore
@@ -541,27 +582,15 @@ def report_score(course_name: str) -> ResponseReturnValue:
             f"Cannot update score: course '{sanitize_log_data(course_name)}' is already finished.",
         )
 
-    run_id = _get_report_run_id()
-    rms_user, course, task, group = _validate_and_extract_params(
-        request.form, app.rms_api, app.storage_api, course.course_name
-    )
+    run_id = scope.run_id if scope is not None else None
+    data = request.form if scope is None else {"user_id": scope.rms_user_id, "task": request.form["task"]}
+    rms_user, course, task, group = _validate_and_extract_params(data, app.rms_api, app.storage_api, course.course_name)
 
     verdict = request.form.get("verdict", "OK")
     if verdict not in {"OK", "FAIL"}:
         abort(HTTPStatus.BAD_REQUEST, "Verdict must be OK or FAIL")
 
-    check_deadline = True
-    if "check_deadline" in request.form:
-        check_deadline = request.form["check_deadline"] is True or request.form["check_deadline"] == "True"
-
-    allow_reduction = False
-    if "allow_reduction" in request.form:
-        allow_reduction = request.form["allow_reduction"] is True or request.form["allow_reduction"] == "True"
-
-    submit_time_str = request.form.get("submit_time")
-    submit_time = _process_submit_time(submit_time_str, app.storage_api.get_now_with_timezone(course.course_name))
-
-    # Log with sanitized values
+    submit_time, check_deadline, allow_reduction = _report_timing(app.storage_api, course.course_name, scope)
     logger.info("Use submit_time: %s", submit_time)
     stored_user = _get_stored_user_or_not_found(app.storage_api, rms_user.id)
     manytask_username = stored_user.username

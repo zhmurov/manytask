@@ -12,6 +12,7 @@ from .submission_contract import (
     ArchiveState,
     ProviderPush,
     RunRegistration,
+    ScopedSubmissionReport,
     SubmissionArchive,
     SubmissionReceipt,
 )
@@ -225,6 +226,9 @@ class StorageApi(ABC):
     def store_submission_archive(
         self, push_id: int, state: ArchiveState, archive: ArchiveObject | None = None
     ) -> SubmissionArchive: ...
+
+    @abstractmethod
+    def get_submission_report_scope(self, course_name: str, run_id: int, task_name: str) -> ScopedSubmissionReport: ...
 
     @abstractmethod
     def create_course(
