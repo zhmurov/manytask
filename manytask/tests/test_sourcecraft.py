@@ -9,7 +9,9 @@ will get a false negative from the existence check and a 500
 ``SlugIsNotAvailable`` from the follow-up create call.
 """
 
+import subprocess
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -88,18 +90,22 @@ def test_create_project_slug_derives_from_rms_user_username(sourcecraft_api):
 
     def request_side_effect(method, path, **kwargs):
         if method == "GET" and path == f"repos/{TEST_ORG}/{TEST_PUBLIC_REPO}":
-            return _make_response(HTTPStatus.OK, {"id": 42})
+            return _make_response(HTTPStatus.OK, {"id": 42, "default_branch": "main"})
         if method == "POST" and path == f"orgs/{TEST_ORG}/repos":
             return _make_response(HTTPStatus.CREATED)
         if method == "POST" and path.endswith("/roles"):
             return _make_response(HTTPStatus.OK)
         raise AssertionError(f"unexpected request {method} {path}")
 
-    with patch.object(sourcecraft_api, "_request", side_effect=request_side_effect) as mock_request:
+    with (
+        patch.object(sourcecraft_api, "_request", side_effect=request_side_effect) as mock_request,
+        patch.object(sourcecraft_api, "_copy_history") as copy_history,
+    ):
         sourcecraft_api.create_project(
             rms_user, TEST_STUDENTS_GROUP, TEST_PUBLIC_REPO, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
         )
 
+    copy_history.assert_called_once()
     create_calls = [call for call in mock_request.call_args_list if call.args == ("POST", f"orgs/{TEST_ORG}/repos")]
     assert len(create_calls) == 1
     payload = create_calls[0].kwargs["json"]
@@ -121,7 +127,7 @@ def test_existence_check_and_create_use_matching_slug(sourcecraft_api):
     def record_request(method, path, **kwargs):
         seen_paths.append((method, path))
         if method == "GET" and path == f"repos/{TEST_ORG}/{TEST_PUBLIC_REPO}":
-            return _make_response(HTTPStatus.OK, {"id": 42})
+            return _make_response(HTTPStatus.OK, {"id": 42, "default_branch": "main"})
         if method == "POST" and path == f"orgs/{TEST_ORG}/repos":
             return _make_response(HTTPStatus.CREATED)
         if method == "POST" and path.endswith("/roles"):
@@ -130,7 +136,10 @@ def test_existence_check_and_create_use_matching_slug(sourcecraft_api):
             return _make_response(HTTPStatus.OK)
         raise AssertionError(f"unexpected request {method} {path}")
 
-    with patch.object(sourcecraft_api, "_request", side_effect=record_request):
+    with (
+        patch.object(sourcecraft_api, "_request", side_effect=record_request),
+        patch.object(sourcecraft_api, "_copy_history"),
+    ):
         # Simulate what create_project (using rms_user.username) would create ...
         sourcecraft_api.create_project(
             rms_user, TEST_STUDENTS_GROUP, TEST_PUBLIC_REPO, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
@@ -232,14 +241,17 @@ def test_create_project_is_idempotent_when_repo_already_exists(sourcecraft_api: 
 
     def side_effect(method: str, path: str, **kwargs: Any) -> httpx.Response:
         if method == "GET" and path == f"repos/{TEST_ORG}/{TEST_PUBLIC_REPO}":
-            return _make_response(HTTPStatus.OK, {"id": 42})
+            return _make_response(HTTPStatus.OK, {"id": 42, "default_branch": "main"})
         if method == "POST" and path == f"orgs/{TEST_ORG}/repos":
             return _make_response(
                 status,
                 {"error_code": "SlugIsNotAvailable", "message": "slug taken"},
             )
         if method == "GET" and path == f"repos/{TEST_ORG}/{TEST_STUDENTS_GROUP}-{SOURCECRAFT_USERNAME}":
-            return _make_response(HTTPStatus.OK, {"id": 43})
+            return _make_response(
+                HTTPStatus.OK,
+                {"id": 43, "visibility": "private", "description": f"Manytask student repository for {TEST_RMS_ID}"},
+            )
         if method == "POST" and path.endswith("/roles"):
             return _make_response(HTTPStatus.OK)
         raise AssertionError(f"unexpected request {method} {path}")
@@ -262,11 +274,18 @@ def test_existing_student_repo_recovery_grants_role_to_invitee(
 
     def respond(method: str, path: str, **kwargs: Any) -> httpx.Response:
         if method == "GET" and path == f"repos/{TEST_ORG}/{TEST_PUBLIC_REPO}":
-            return httpx.Response(HTTPStatus.OK, json={"id": "template-repo"})
+            return httpx.Response(HTTPStatus.OK, json={"id": "template-repo", "default_branch": "main"})
         if method == "POST" and path == f"orgs/{TEST_ORG}/repos":
             return httpx.Response(status, json={"error_code": "SlugIsNotAvailable"})
         if method == "GET" and path == f"repos/{TEST_ORG}/{repo_slug}":
-            return httpx.Response(HTTPStatus.OK, json={"id": "student-repo"})
+            return httpx.Response(
+                HTTPStatus.OK,
+                json={
+                    "id": "student-repo",
+                    "visibility": "private",
+                    "description": f"Manytask student repository for {TEST_RMS_ID}",
+                },
+            )
         if method == "POST" and path == f"repos/{TEST_ORG}/{repo_slug}/roles":
             subject = kwargs["json"]["subject_roles"][0]["subject"].copy()
             role_subjects.append(subject)
@@ -416,3 +435,62 @@ def test_other_creation_errors_are_not_treated_as_existing_repositories(
         with pytest.raises(RmsApiException, match=error_code):
             sourcecraft_api.create_public_repo("unused", "failed-public")
     request.assert_called_once()
+
+
+def test_sourcecraft_initial_history_accepts_next_release(sourcecraft_api: SourceCraftApi, tmp_path: Path) -> None:
+    def git(directory: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(directory), *args], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+
+    public = tmp_path / "public"
+    student = tmp_path / "student"
+    public.mkdir()
+    student.mkdir()
+    git(public, "init", "-b", "assignments")
+    git(student, "init", "--bare", "-b", "main")
+    git(
+        public,
+        "-c",
+        "user.email=teacher@example.test",
+        "-c",
+        "user.name=Teacher",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "first release",
+    )
+    baseline = git(public, "rev-parse", "HEAD")
+    with patch.object(sourcecraft_api, "_git_https_url", side_effect=[str(public), str(student)]):
+        sourcecraft_api._copy_history({"default_branch": "assignments"}, {"default_branch": "main"})
+    assert git(student, "rev-parse", "main") == baseline
+
+    git(
+        public,
+        "-c",
+        "user.email=teacher@example.test",
+        "-c",
+        "user.name=Teacher",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "second release",
+    )
+    git(student, "fetch", str(public), "assignments:refs/heads/main")
+    assert git(student, "rev-parse", "main") == git(public, "rev-parse", "HEAD")
+
+
+def test_existing_student_slug_must_be_verified(sourcecraft_api: SourceCraftApi) -> None:
+    responses = [
+        _make_response(HTTPStatus.OK, {"default_branch": "main"}),
+        _make_response(HTTPStatus.CONFLICT, {"error_code": "SlugIsNotAvailable"}),
+        _make_response(HTTPStatus.OK, {"visibility": "private", "description": "Unrelated repository"}),
+        _make_response(HTTPStatus.OK, {"subject_roles": []}),
+    ]
+    rms_user = RmsUser(id=TEST_RMS_ID, username=SOURCECRAFT_USERNAME, name="Test User")
+    with patch.object(sourcecraft_api, "_request", side_effect=responses) as request:
+        with pytest.raises(RmsApiException, match="could not be verified"):
+            sourcecraft_api.create_project(
+                rms_user, TEST_STUDENTS_GROUP, TEST_PUBLIC_REPO, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
+            )
+    assert request.call_count == len(responses)

@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import base64
 import logging
+import os
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import grpc
 import httpx
@@ -138,35 +144,81 @@ class SourceCraftApi(RmsApi):
         repo_slug: str,
         visibility: str,
         create_readme: bool = False,
+        *,
         default_branch: str = "main",
-        template_id: int | None = None,
-    ) -> None:
+        description: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
         payload: dict[str, Any] = {
             "name": repo_slug,
             "slug": repo_slug,
             "visibility": visibility,
-            "init_settings": {
-                "create_readme": create_readme,
-                "default_branch": default_branch,
-            },
+            "init_settings": {"create_readme": create_readme, "default_branch": default_branch},
         }
-        if template_id is not None:
-            payload["templating_options"] = {
-                "template_id": template_id,
-            }
+        if description is not None:
+            payload["description"] = description
         response = self._request("POST", f"orgs/{self._org_slug}/repos", json=payload)
         if response.status_code == HTTPStatus.CREATED:
-            return
+            created: dict[str, Any] = response.json()
+            return created, True
         data = response.json()
-        # Match the semantic error rather than assuming slug conflicts use HTTP
-        # 409. A reserved or inaccessible slug is not proof that our repo exists.
+        # A reserved or inaccessible slug is not evidence that our repository exists.
         if HTTPStatus.BAD_REQUEST <= response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
             if data.get("error_code") == "SlugIsNotAvailable":
                 existing_repo = self._get_repo(repo_slug)
                 if existing_repo.status_code == HTTPStatus.OK:
-                    logger.info(f"Repo {repo_slug} already exists, skipping creation")
-                    return
+                    existing: dict[str, Any] = existing_repo.json()
+                    return existing, False
         raise RmsApiException(f"Failed to create repo (HTTP {response.status_code}): {data}")
+
+    def _git_https_url(self, repo: dict[str, Any]) -> str:
+        raw = repo.get("clone_url", {}).get("https", "")
+        url = urlsplit(raw)
+        if (
+            url.scheme != "https"
+            or url.netloc != "git.sourcecraft.dev"
+            or url.path != f"/{self._org_slug}/{repo.get('slug')}.git"
+            or url.query
+            or url.fragment
+        ):
+            raise RmsApiException("SourceCraft supplied an unexpected repository clone URL")
+        return raw
+
+    def _git(self, *args: str, cwd: Path) -> None:
+        credential = base64.b64encode(f"git:{self.iam_token}".encode()).decode()
+        git_env = {
+            **os.environ,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "http.https://git.sourcecraft.dev/.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credential}",
+            "GIT_CONFIG_KEY_1": "http.followRedirects",
+            "GIT_CONFIG_VALUE_1": "false",
+        }
+        try:
+            subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                env=git_env,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RmsApiException(f"SourceCraft repository history setup failed during git {args[0]}") from exc
+
+    def _copy_history(self, source: dict[str, Any], destination: dict[str, Any]) -> None:
+        source_url = self._git_https_url(source)
+        destination_url = self._git_https_url(destination)
+        source_ref = f"refs/heads/{source['default_branch']}"
+        destination_ref = f"refs/heads/{destination['default_branch']}"
+        with tempfile.TemporaryDirectory(prefix="manytask-sourcecraft-") as directory:
+            checkout = Path(directory)
+            self._git("check-ref-format", source_ref, cwd=checkout)
+            self._git("check-ref-format", destination_ref, cwd=checkout)
+            self._git("init", "--bare", cwd=checkout)
+            self._git("fetch", "--no-tags", "--", source_url, f"{source_ref}:refs/heads/initial", cwd=checkout)
+            self._git("push", "--", destination_url, f"refs/heads/initial:{destination_ref}", cwd=checkout)
 
     def _update_repo(
         self,
@@ -267,7 +319,6 @@ class SourceCraftApi(RmsApi):
             repo_slug=course_public_repo,
             visibility="public",
             create_readme=True,
-            template_id=None,
         )
 
         self._update_repo(course_public_repo, {"template_type": "organizational"})
@@ -379,16 +430,24 @@ class SourceCraftApi(RmsApi):
         student_repo_slug = f"{course_students_group}-{normalize_string(rms_user.username)}"
 
         response = self._get_repo(course_public_repo)
-        if response.status_code == HTTPStatus.NOT_FOUND:
-            raise RmsApiException(f"Project {course_public_repo} not found")
-        elif response.status_code != HTTPStatus.OK:
-            raise RmsApiException(f"Failed to get project: {response.json()}")
-
-        self._create_repo(
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException(f"Failed to get public course repository (HTTP {response.status_code})")
+        source = response.json()
+        marker = f"Manytask student repository for {rms_user.id}"
+        repository, created = self._create_repo(
             repo_slug=student_repo_slug,
             visibility="private",
-            template_id=response.json()["id"],
+            default_branch=source["default_branch"],
+            description=marker,
         )
+        if not created and (
+            repository.get("visibility") != "private"
+            or repository.get("description") != marker
+            and not self.check_user_has_repo_access(rms_user.id, rms_user.username, course_students_group)
+        ):
+            raise RmsApiException("The existing SourceCraft repository could not be verified for this student")
+        if created or repository.get("is_empty") is True:
+            self._copy_history(source, repository)
 
         self._add_repo_role(student_repo_slug, "developer", rms_user.id)
 
