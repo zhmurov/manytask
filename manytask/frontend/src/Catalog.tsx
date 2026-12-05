@@ -87,7 +87,7 @@ export function Catalog({data, onReady}: {data: CatalogData; onReady: () => void
       return descending ? -result : result;
     });
 
-  return <ThemeProvider theme={theme}>
+  return <ThemeProvider theme={theme} scoped>
     <main className="catalog-pilot">
       <header className="catalog-header">
         <img src={theme === 'dark' ? data.darkLogo : data.lightLogo} alt="Manytask" width={310} height={29}/>
