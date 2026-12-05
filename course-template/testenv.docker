@@ -11,7 +11,12 @@ FROM ${BASE_IMAGE} AS private-export
 
 WORKDIR /build
 COPY . /build
-RUN checker export-private /build /opt/course
+ARG TASK_CUTOFF
+RUN if [ -n "$TASK_CUTOFF" ]; then \
+        checker export-private --timestamp "$TASK_CUTOFF" /build /opt/course; \
+    else \
+        checker export-private /build /opt/course; \
+    fi
 
 FROM ${BASE_IMAGE}
 
