@@ -15,8 +15,8 @@ for (const variant of ['jinja', 'gravity'] as const) {
 
       // Shared browser behavior adapted from the catalog scenarios in #1120.
       await page.getByRole('button', {name: 'Table view'}).click();
-      const search = page.getByPlaceholder('Search courses...');
-      await search.fill('акщтеутв');
+      const search = page.getByPlaceholder('Search courses...').filter({visible: true});
+      await search.pressSequentially('акщтеутв');
       await expect(page.getByRole('link', {name: 'frontend'})).toBeVisible();
       await expect(page.getByRole('link', {name: 'algorithms'})).toBeHidden();
       await page.getByRole('button', {name: 'Clear'}).click();
@@ -48,6 +48,9 @@ for (const variant of ['jinja', 'gravity'] as const) {
         await expect(page.locator('.catalog-header img')).toHaveAttribute('src', /manytask-full-dark/);
         const firstLink = page.getByRole('link', {name: 'frontend'});
         await firstLink.focus();
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(firstLink).toBeFocused();
         await expect(firstLink).toHaveCSS('outline-style', 'solid');
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
       }
