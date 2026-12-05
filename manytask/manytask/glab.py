@@ -43,6 +43,7 @@ COURSE_TEMPLATE_ROOT_FILES = (
     ".gitlab-ci.yml",
     ".manytask.yml",
     ".manytask-release/manifest.py",
+    ".manytask-release/release.py",
     ".releaser-ci.yml",
     "README.md",
     "base.docker",

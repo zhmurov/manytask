@@ -512,6 +512,13 @@ def grade(  # noqa: PLR0913
     "--dry-run", is_flag=True, help="Do not execute anything, only log actions"
 )
 @click.option("--verbose-copy", is_flag=True, help="Show each file copied or skipped")
+@click.option(
+    "--timestamp",
+    type=str,
+    callback=_parse_timestamp,
+    default=None,
+    help="Select tasks at this ISO 8601 timestamp (defaults to the current time)",
+)
 @click.pass_context
 def export(
     ctx: click.Context,
@@ -520,6 +527,7 @@ def export(
     commit: bool,
     dry_run: bool,
     verbose_copy: bool,
+    timestamp: datetime,
 ) -> None:
     """Export tasks from reference to public repository."""
     source = reference_root.resolve()
@@ -565,7 +573,7 @@ def export(
     if not dry_run:
         export_root.mkdir(exist_ok=True, parents=True)
     exporter.export_public(
-        export_root, commit=commit, commit_message=checker_config.export.commit_message
+        export_root, commit=commit, commit_message=checker_config.export.commit_message, now=timestamp
     )
 
 
@@ -576,6 +584,13 @@ def export(
     "--dry-run", is_flag=True, help="Do not execute anything, only log actions"
 )
 @click.option("--verbose-copy", is_flag=True, help="Show each file copied or skipped")
+@click.option(
+    "--timestamp",
+    type=str,
+    callback=_parse_timestamp,
+    default=None,
+    help="Select tasks at this ISO 8601 timestamp (defaults to the current time)",
+)
 @click.pass_context
 def export_private(
     ctx: click.Context,
@@ -583,6 +598,7 @@ def export_private(
     export_root: Path,
     dry_run: bool,
     verbose_copy: bool,
+    timestamp: datetime,
 ) -> None:
     """Export files to testing directory."""
     # get configs paths
@@ -606,7 +622,7 @@ def export_private(
     )
     if not dry_run:
         export_root.mkdir(exist_ok=True, parents=True)
-    exporter.export_private(export_root)
+    exporter.export_private(export_root, now=timestamp)
 
 
 @cli.command(hidden=True)
