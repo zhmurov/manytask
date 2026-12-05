@@ -2,6 +2,27 @@
 
 This guide explains how to set up a local development environment for Manytask, with both Manytask and a local GitLab instance running in Docker containers. It also covers how OAuth authentication works in this setup, how to add a course, run tests, and an overview of the project layout.
 
+## Install the developer skill
+
+To use [`manytask-dev`](https://github.com/manytask/manytask/blob/main/skills/manytask-dev/SKILL.md) in Codex, run this from any directory inside your Manytask checkout:
+
+```bash
+(
+  cd -- "$(git rev-parse --show-toplevel)" || exit
+  link=.agents/skills/manytask-dev
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    printf 'Skill path already exists: %s\n' "$link" >&2
+    exit 1
+  fi
+  mkdir -p .agents/skills &&
+    ln -s ../../skills/manytask-dev "$link"
+)
+```
+
+The link follows the skill files in this checkout as you switch branches. Run the command once per checkout and keep the link local. If a link or directory with that name already exists, inspect it before replacing it.
+
+Open the checkout in Codex and include `$manytask-dev` in your request. For example, ask it to trace a checker report to PostgreSQL and identify what should be tested when changing the report payload.
+
 ## Prerequisites
 
 Before starting development, ensure you have:
