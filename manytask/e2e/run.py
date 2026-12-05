@@ -368,6 +368,8 @@ def main() -> None:
         "--build-timeout", type=int, default=3600, help="Image build timeout in seconds (default: 3600)"
     )
     args = parser.parse_args()
+    if not args.docker_host.strip():
+        parser.error("--docker-host must explicitly identify the dedicated Docker daemon")
     if args.build_timeout <= 0:
         parser.error("--build-timeout must be positive")
 
