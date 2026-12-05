@@ -7,6 +7,7 @@ import responses
 
 from app.hosting.gitlab_adapter import GitLabAdapter
 from app.hosting.models import MergeRequest
+from tests.hosting_contract import HostingReadContract, ReviewReadCase
 
 
 def _mr_summary(project_id: int, iid: int, *, label: str = "review-needed") -> dict[str, object]:
@@ -172,27 +173,6 @@ class TestGetChanges:
             project_path_with_namespace="group/proj",
         )
 
-    def test_returns_changes(
-        self,
-        gitlab_adapter: GitLabAdapter,
-        mock_gitlab: responses.RequestsMock,
-    ) -> None:
-        mock_gitlab.add(
-            responses.GET,
-            "https://gitlab.test/api/v4/projects/42/merge_requests/7/changes",
-            json=_mr_changes(42, 7),
-            status=200,
-        )
-
-        import asyncio
-
-        changes = asyncio.run(gitlab_adapter.get_changes(self._mr()))
-
-        assert len(changes) == 2
-        assert changes[0].old_path == changes[0].new_path == "src/main.py"
-        assert changes[0].diff == "@@ -1 +1 @@\n-old\n+new\n"
-        assert changes[1].renamed_file is True
-
     def test_empty_diff(
         self,
         gitlab_adapter: GitLabAdapter,
@@ -230,33 +210,6 @@ class TestGetPipelineStatus:
             title="t",
             project_path_with_namespace="group/proj",
         )
-
-    def test_success_pipeline(
-        self,
-        gitlab_adapter: GitLabAdapter,
-        mock_gitlab: responses.RequestsMock,
-    ) -> None:
-        mock_gitlab.add(
-            responses.GET,
-            "https://gitlab.test/api/v4/projects/42/merge_requests/7/pipelines",
-            json=[
-                {
-                    "id": 9001,
-                    "status": "success",
-                    "sha": "deadbeef",
-                    "web_url": "https://gitlab.test/group/proj-42/-/pipelines/9001",
-                }
-            ],
-            status=200,
-        )
-
-        import asyncio
-
-        ps = asyncio.run(gitlab_adapter.get_pipeline_status(self._mr()))
-
-        assert ps.id == 9001
-        assert ps.state == "success"
-        assert ps.sha == "deadbeef"
 
     def test_no_pipeline_returns_none_state(
         self,
@@ -321,41 +274,6 @@ class TestGetComments:
             title="t",
             project_path_with_namespace="group/proj",
         )
-
-    def test_returns_all_when_no_since_id(
-        self,
-        gitlab_adapter: GitLabAdapter,
-        mock_gitlab: responses.RequestsMock,
-    ) -> None:
-        mock_gitlab.add(
-            responses.GET,
-            "https://gitlab.test/api/v4/projects/42/merge_requests/7/notes",
-            json=[
-                {
-                    "id": 100,
-                    "body": "first",
-                    "author": {"username": "alice"},
-                    "created_at": "2026-05-01T10:00:00.000Z",
-                    "system": False,
-                },
-                {
-                    "id": 101,
-                    "body": "second",
-                    "author": {"username": "bob"},
-                    "created_at": "2026-05-01T11:00:00.000Z",
-                    "system": False,
-                },
-            ],
-            status=200,
-        )
-
-        import asyncio
-
-        comments = asyncio.run(gitlab_adapter.get_comments(self._mr()))
-
-        assert [c.id for c in comments] == [100, 101]
-        assert comments[0].author_username == "alice"
-        assert comments[0].created_at.year == 2026
 
     def test_lists_notes_with_valid_order_by(
         self,
@@ -784,3 +702,61 @@ class TestPostOrUpdateCommentOnlyFromAuthor:
         )
 
         assert result.id == 5, "without only_from_author the first anchored comment wins"
+
+
+class TestGitLabReadContract(HostingReadContract):
+    @pytest.fixture
+    def review_read_case(self, gitlab_adapter: GitLabAdapter, mock_gitlab: responses.RequestsMock) -> ReviewReadCase:
+        mr = MergeRequest(
+            project_id=42,
+            mr_iid=7,
+            sha="deadbeef",
+            web_url="https://gitlab.test/group/proj-42/-/merge_requests/7",
+            source_branch="work",
+            target_branch="main",
+            author_username="alice",
+            labels=("review-needed",),
+            title="Submission",
+            project_path_with_namespace="group/proj-42",
+        )
+        mock_gitlab.add(
+            responses.GET,
+            "https://gitlab.test/api/v4/projects/42/merge_requests/7/changes",
+            json=_mr_changes(42, 7),
+            status=200,
+        )
+        mock_gitlab.add(
+            responses.GET,
+            "https://gitlab.test/api/v4/projects/42/merge_requests/7/pipelines",
+            json=[
+                {
+                    "id": 9001,
+                    "status": "success",
+                    "sha": "deadbeef",
+                    "web_url": "https://gitlab.test/group/proj-42/-/pipelines/9001",
+                }
+            ],
+            status=200,
+        )
+        mock_gitlab.add(
+            responses.GET,
+            "https://gitlab.test/api/v4/projects/42/merge_requests/7/notes",
+            json=[
+                {
+                    "id": 100,
+                    "body": "first",
+                    "author": {"username": "alice"},
+                    "created_at": "2026-05-01T10:00:00.000Z",
+                    "system": False,
+                },
+                {
+                    "id": 101,
+                    "body": "second",
+                    "author": {"username": "bob"},
+                    "created_at": "2026-05-01T11:00:00.000Z",
+                    "system": False,
+                },
+            ],
+            status=200,
+        )
+        return ReviewReadCase(gitlab_adapter, mr)
