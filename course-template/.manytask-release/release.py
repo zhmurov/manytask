@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
@@ -298,7 +299,6 @@ def image_live(manifest: ReleaseManifest, target: dict[str, str]) -> str:
 
 def promote_image(manifest: ReleaseManifest, target: dict[str, str]) -> None:
     image = image_live(manifest, target)
-    expected = manifest.grade_image.rsplit("@", 1)[1]
     run(
         "skopeo",
         "copy",
@@ -307,9 +307,13 @@ def promote_image(manifest: ReleaseManifest, target: dict[str, str]) -> None:
         f"docker://{manifest.grade_image}",
         f"docker://{image}",
     )
-    metadata = json.loads(output("skopeo", "inspect", f"docker://{image}"))
-    if metadata["Digest"] != expected:
-        raise ValueError("The live grading tag could not be verified at the release digest")
+    verify_live_image(manifest, target)
+
+
+def verify_live_image(manifest: ReleaseManifest, target: dict[str, str]) -> None:
+    metadata = json.loads(output("skopeo", "inspect", f"docker://{image_live(manifest, target)}"))
+    if metadata["Digest"] != manifest.grade_image.rsplit("@", 1)[1]:
+        raise ValueError("The live grading tag differs from the release digest")
 
 
 def upload_config(config: bytes, target: dict[str, str]) -> None:
@@ -333,7 +337,10 @@ def apply(
     args: argparse.Namespace, manifest: ReleaseManifest, state_path: Path, state: dict[str, Any]
 ) -> None:
     target = release_target(args, manifest)
-    if args.confirm != manifest.release_id or state.get("target") != target:
+    if (
+        args.confirm != state.get("operation_id", manifest.release_id)
+        or state.get("target") != target
+    ):
         raise ValueError("Preview the release on these targets and confirm the printed release ID")
     config = manifest.verify_config(args.private_repo)
     if not os.environ.get("MANYTASK_TOKEN"):
@@ -351,11 +358,7 @@ def apply(
         steps.append("image")
         write_json(state_path, state, replace=True)
     elif "config" not in steps:
-        metadata = json.loads(
-            output("skopeo", "inspect", f"docker://{image_live(manifest, target)}")
-        )
-        if metadata["Digest"] != manifest.grade_image.rsplit("@", 1)[1]:
-            raise ValueError("The published grading image was changed outside this release")
+        verify_live_image(manifest, target)
     if "public" not in steps:
         if public != candidate:
             git(
@@ -372,7 +375,145 @@ def apply(
         upload_config(config, target)
         steps.append("config")
         write_json(state_path, state, replace=True)
+    save_history(args.state_dir, manifest, state)
     print(f"Applied release {manifest.release_id}")
+
+
+def save_history(directory: Path, manifest: ReleaseManifest, state: dict[str, Any]) -> None:
+    operation_id = state.get("operation_id", manifest.release_id)
+    path = directory / "history" / f"{operation_id}.json"
+    try:
+        write_json(
+            path,
+            {
+                "operation": "rollback" if "rolled_back_from" in state else "apply",
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "course_name": manifest.course_name,
+                "release_id": manifest.release_id,
+                "config_sha256": manifest.config_sha256,
+                "grade_image": manifest.grade_image,
+                "previous_public": state["previous_public"],
+                "published_commit": state["publication"],
+                "rolled_back_from": state.get("rolled_back_from"),
+            },
+        )
+    except FileExistsError:
+        pass
+
+
+def task_definitions(config: bytes) -> dict[str, tuple[dict, dict, bool]]:
+    document = yaml.safe_load(config)
+    result = {}
+    deadline_settings = {
+        key: value for key, value in document["deadlines"].items() if key != "schedule"
+    }
+    for group in document["deadlines"].get("schedule", []):
+        settings = {key: value for key, value in group.items() if key != "tasks"}
+        for task in group.get("tasks", []):
+            enabled = bool(group.get("enabled", True) and task.get("enabled", True))
+            result[task["task"]] = ({**deadline_settings, **settings}, task, enabled)
+    return result
+
+
+def changed_tasks(current: bytes, previous: bytes) -> list[str]:
+    before, after = task_definitions(current), task_definitions(previous)
+    messages = []
+    for task in sorted(before.keys() | after.keys()):
+        old, selected = before.get(task), after.get(task)
+        if old is None:
+            messages.append(f"{task}: restore task")
+        elif selected is None or old[2] and not selected[2]:
+            messages.append(f"{task}: remove from the active course")
+        elif not old[2] and selected[2]:
+            messages.append(f"{task}: enable task")
+        elif old != selected:
+            messages.append(f"{task}: restore score, deadline or task settings")
+    return messages
+
+
+def preview_rollback(
+    args: argparse.Namespace, selected: ReleaseManifest, current: ReleaseManifest
+) -> str:
+    if (selected.course_name, selected.provider) != (current.course_name, current.provider):
+        raise ValueError("Both manifests must refer to the same course and provider")
+    previous_config = selected.verify_config(args.private_repo)
+    current_config = current.verify_config(args.private_repo)
+    target = release_target(args, selected)
+    public = current_public(args.public_repo, target)
+    if public is None:
+        raise ValueError("The course does not have a published public branch")
+    public_tree = git(args.public_repo, "rev-parse", f"{public}^{{tree}}")
+    expected = git(args.public_repo, "rev-parse", f"{current.public_commit}^{{tree}}")
+    if public_tree != expected:
+        raise ValueError("The current public tree differs from the active release manifest")
+    verify_live_image(current, target)
+    selected_tree = (
+        git(args.public_repo, "rev-parse", f"{selected.public_commit}^{{tree}}").decode().strip()
+    )
+
+    with tempfile.TemporaryDirectory() as temporary:
+        private = Path(temporary) / "private"
+        archive(args.private_repo, selected.private_commit, private)
+        check_grade_image(selected, private)
+
+    operation_id = sha256(
+        json.dumps(
+            [selected.release_id, current.release_id, public, target], sort_keys=True
+        ).encode()
+    )
+    state_path = args.state_dir / f"{operation_id}.json"
+    with locked_state(state_path) as state:
+        if not state:
+            commit = public
+            if public_tree.decode().strip() != selected_tree:
+                commit = (
+                    git(
+                        args.public_repo,
+                        "commit-tree",
+                        selected_tree,
+                        "-p",
+                        public,
+                        "-m",
+                        "chore: restore an earlier course release",
+                    )
+                    .decode()
+                    .strip()
+                )
+                git(
+                    args.public_repo,
+                    "update-ref",
+                    f"refs/manytask/rollbacks/{operation_id}",
+                    commit,
+                )
+            write_json(
+                state_path,
+                {
+                    "operation_id": operation_id,
+                    "release_id": selected.release_id,
+                    "rolled_back_from": current.release_id,
+                    "target": target,
+                    "previous_public": public,
+                    "publication": commit,
+                },
+            )
+    run("git", "-C", str(args.public_repo), "diff", "--no-ext-diff", public, selected.public_commit)
+    print("Affected tasks:")
+    for message in changed_tasks(current_config, previous_config) or [
+        "Course task settings match."
+    ]:
+        print(f"  {message}")
+    print(f"Rollback confirmation: {operation_id}")
+    return operation_id
+
+
+def print_history(directory: Path, course: str | None) -> None:
+    entries = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (directory / "history").glob("*.json")
+    ]
+    for entry in sorted(entries, key=lambda event: event["completed_at"]):
+        if course is None or entry["course_name"] == course:
+            print(json.dumps(entry, ensure_ascii=False))
 
 
 def add_shared_options(parser: argparse.ArgumentParser) -> None:
@@ -397,7 +538,7 @@ def main() -> None:
     staging.add_argument("--public-repo", type=Path, required=True)
     staging.add_argument("--public-base")
 
-    for name in ("preview", "apply"):
+    for name in ("preview", "apply", "preview-rollback", "rollback"):
         command = commands.add_parser(name)
         add_shared_options(command)
         command.add_argument("--manifest", type=Path, required=True)
@@ -406,8 +547,14 @@ def main() -> None:
         command.add_argument("--public-branch", required=True)
         command.add_argument("--api-base", required=True)
         command.add_argument("--image-tag", required=True)
-        if name == "apply":
+        if name in {"apply", "rollback"}:
             command.add_argument("--confirm", required=True)
+        if name == "preview-rollback":
+            command.add_argument("--current-manifest", type=Path, required=True)
+
+    history = commands.add_parser("history")
+    history.add_argument("--state-dir", type=Path, default=Path(".manytask-release-state"))
+    history.add_argument("--course")
 
     args = parser.parse_args()
     try:
@@ -415,11 +562,26 @@ def main() -> None:
             stage_image(args)
         elif args.command == "stage-public":
             stage_public(args)
+        elif args.command == "history":
+            print_history(args.state_dir, args.course)
         else:
             manifest = ReleaseManifest.load(args.manifest)
             manifest.verify_config(args.private_repo)
-            state_path = args.state_dir / f"{manifest.release_id}.json"
+            if args.command == "preview-rollback":
+                preview_rollback(args, manifest, ReleaseManifest.load(args.current_manifest))
+                return
+            operation_id = manifest.release_id
+            if args.command == "rollback":
+                if not re.fullmatch(r"[0-9a-f]{64}", args.confirm):
+                    raise ValueError("Use the confirmation from preview-rollback")
+                operation_id = args.confirm
+            state_path = args.state_dir / f"{operation_id}.json"
             with locked_state(state_path) as state:
+                if args.command == "rollback" and (
+                    "rolled_back_from" not in state
+                    or state.get("release_id") != manifest.release_id
+                ):
+                    raise ValueError("Preview the rollback with this release manifest")
                 operation = preview if args.command == "preview" else apply
                 operation(args, manifest, state_path, state)
     except (
