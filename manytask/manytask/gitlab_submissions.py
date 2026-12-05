@@ -22,7 +22,7 @@ from .git_snapshot import provider_snapshot_repository
 from .glab import GitLabApi
 from .main import CustomFlask
 from .revision_snapshot import RevisionUnavailable
-from .submission_archive import archive_submission
+from .submission_archive import archive_provider_submission
 from .submission_auth import issue_submission_report_token
 from .submission_contract import (
     ArchiveState,
@@ -108,16 +108,10 @@ def receive_gitlab_push(app: CustomFlask, course_name: str) -> tuple[dict[str, s
         abort(HTTPStatus.BAD_REQUEST, "Invalid GitLab push metadata")
 
     assert app.submission_archive is not None
-    archived = app.storage_api.get_submission_archive(push_id)
-    if archived.state is not ArchiveState.READY:
-        try:
-            with gitlab_snapshot_repository(
-                app.rms_api.base_url, project_path, revision, read_token, verify_ssl=app.rms_api.verify_ssl
-            ) as repository:
-                archived = archive_submission(app.storage_api, app.submission_archive, push_id, repository)
-        except RevisionUnavailable:
-            archived = app.storage_api.store_submission_archive(push_id, ArchiveState.UNAVAILABLE)
-
+    source = gitlab_snapshot_repository(
+        app.rms_api.base_url, project_path, revision, read_token, verify_ssl=app.rms_api.verify_ssl
+    )
+    archived = archive_provider_submission(app.storage_api, app.submission_archive, push_id, source)
     return {"push_id": push_id, "archive_state": archived.state.value}, HTTPStatus.ACCEPTED
 
 
