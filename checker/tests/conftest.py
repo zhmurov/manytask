@@ -2,9 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Protocol
 
+import git
 import pytest
+import yaml
+
+from checker.configs import ManytaskConfig
+from checker.course import Course
 
 T_GENERATE_FILE_STRUCTURE = Callable[[dict[str, Any], Optional[Path]], Path]
 
@@ -22,7 +27,9 @@ def generate_file_structure(
 
     tmpdir = tmp_path_factory.mktemp("test")
 
-    def _generate_file_structure(files_content: dict[str, Any], root: Path = tmpdir) -> Path:
+    def _generate_file_structure(
+        files_content: dict[str, Any], root: Path = tmpdir
+    ) -> Path:
         """
         Generate file structure in temporary folder.
         Recursively iterate over files_content and create files and folders.
@@ -110,3 +117,69 @@ def pytest_collection_modifyitems(
                 item.add_marker(skip_integration)
         elif config.getoption("--skip-unit"):
             item.add_marker(skip_unit)
+
+
+class GitTaskTree(Protocol):
+    def __call__(
+        self,
+        group: str,
+        names: tuple[str, ...],
+        *,
+        root_folder: bool = False,
+        named_file: bool = False,
+    ) -> tuple[Course, git.Repo, Path]: ...
+
+
+def commit_task_tree(repository: git.Repo, message: str = "Change files") -> None:
+    repository.git.add("--all")
+    repository.index.commit(message)
+
+
+@pytest.fixture
+def git_task_tree(tmp_path: Path) -> GitTaskTree:
+    def make_tree(
+        group: str,
+        names: tuple[str, ...],
+        *,
+        root_folder: bool = False,
+        named_file: bool = False,
+    ) -> tuple[Course, git.Repo, Path]:
+        folder = tmp_path if root_folder else tmp_path / group
+        folder.mkdir(exist_ok=True)
+        for name in (*names, "common"):
+            (folder / f"{name}.cpp").write_text(f"previous {name}")
+        if named_file:
+            entries = {
+                name: {"parameters": {"allow_change": [f"{name}.cpp", "common.cpp"]}}
+                for name in names
+            }
+            (folder / ".tasks.yml").write_text(
+                yaml.safe_dump({"version": 1, "tasks": entries})
+            )
+        repository = git.Repo.init(tmp_path)
+        with repository.config_writer() as config:
+            config.set_value("user", "name", "Checker tests")
+            config.set_value("user", "email", "checker@example.com")
+        commit_task_tree(repository, "Previous solutions")
+        schedule = {
+            "group": group,
+            "start": "2020-01-01 00:00:00",
+            "end": "10000d",
+            "tasks": [{"task": name, "score": 3} for name in names],
+        }
+        config = ManytaskConfig.model_validate(
+            {
+                "version": 1,
+                "settings": {
+                    "course_name": "selection",
+                    "gitlab_base_url": "https://example.com",
+                    "public_repo": "public",
+                    "students_group": "students",
+                },
+                "ui": {"task_url_template": "https://example.com/$TASK_NAME"},
+                "deadlines": {"timezone": "Europe/Moscow", "schedule": [schedule]},
+            }
+        )
+        return Course(config, tmp_path), repository, folder
+
+    return make_tree
