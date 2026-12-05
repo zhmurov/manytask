@@ -95,3 +95,12 @@ docs:
 
 copy-common-config:
 	cp "$(COMMON_YAML)" "$(MANYTASK_CONFIG_OUT)"
+
+.PHONY: test-e2e-stack
+test-e2e-stack:
+	uv run python e2e/run.py --docker-host "$(E2E_DOCKER_HOST)"
+
+E2E_BUILD_TIMEOUT ?= 3600
+.PHONY: test-e2e
+test-e2e:
+	uv run python e2e/run.py --lifecycle --docker-host "$(E2E_DOCKER_HOST)" --build-timeout "$(E2E_BUILD_TIMEOUT)" --toolchain-image "$(E2E_TOOLCHAIN_IMAGE)"
