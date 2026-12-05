@@ -2711,6 +2711,14 @@ def test_course_provisioning_checkpoints_survive_failed_later_steps(
     assert db.get_course(config.course_name).provisioning is None
 
 
+def _set_push_time_within_deadline(session: Session, push_id: int) -> datetime:
+    # The course fixture has fixed deadlines, while push registration uses the database clock.
+    received_at = datetime(2000, 2, 1, tzinfo=timezone.utc)
+    session.query(SubmissionPush).filter_by(id=push_id).one().received_at = received_at
+    session.commit()
+    return received_at
+
+
 def test_versioned_report_deduplication_and_run_scope(submission_app: Any, session: Session) -> None:
     first_score, manual_score, next_score = 50, 65, 80
     expected_attempts = 2
@@ -2723,10 +2731,7 @@ def test_versioned_report_deduplication_and_run_scope(submission_app: Any, sessi
         db_api.register_submission_push(replace(push, repository_id="repo-2"))
 
     registration = RunRegistration("pipeline-job-1", ("task_0_0",), "config-1", "0.5")
-    # Make the trusted server timestamp fit the fixture's course deadlines.
-    trusted_time = datetime(2000, 2, 1, tzinfo=timezone.utc)
-    session.query(SubmissionPush).filter_by(id=push_id).one().received_at = trusted_time
-    session.commit()
+    trusted_time = _set_push_time_within_deadline(session, push_id)
     run_id = db_api.start_submission_run(push_id, registration)
     assert db_api.start_submission_run(push_id, registration) == run_id
     wrong_course = issue_submission_report_token(submission_app.secret_key, SECOND_COURSE_NAME, run_id, "task_0_0")
@@ -2792,6 +2797,7 @@ def test_student_submission_history_and_snapshot_are_private(
     rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
     push = ProviderPush("gitlab", "event-history", "repo-1", revision, None, FIRST_COURSE_NAME, rms_id)
     push_id = db.register_submission_push(push)
+    _set_push_time_within_deadline(session, push_id)
     run_id = db.start_submission_run(push_id, RunRegistration("pipeline-job", ("task_0_0",), "config-1", "checker"))
     assert _post_submission(submission_app, run_id=run_id, score="50").status_code == HTTPStatus.OK
     assert _post_submission(submission_app, verdict="FAIL").status_code == HTTPStatus.OK
