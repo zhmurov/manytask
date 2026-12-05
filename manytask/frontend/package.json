@@ -1,0 +1,13 @@
+{
+  "name": "manytask-gravity-pilot",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "test:e2e": "playwright test",
+    "measure": "node e2e/measure.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}
