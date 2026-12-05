@@ -16,6 +16,8 @@ from the affected component directory.
 - Use [development and verification](references/development.md) to provision
   the component environment, run checks, generate migrations, or inspect a
   course export.
+- Use the [verification scenarios](references/verification-scenarios.md) when
+  changing the report payload, RMS interface, public export, or reviewer retries.
 
 Interpret paths in the references relative to the Manytask checkout unless
 they specify a component. An installed copy of this skill may live outside
