@@ -144,6 +144,16 @@ jobs:
 
   test-mr-reviewer:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
 
@@ -163,6 +173,8 @@ jobs:
 
       - name: Test (make run-mr-reviewer-tests)
         working-directory: mr-reviewer
+        env:
+          MANYTASK_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
         run: make run-mr-reviewer-tests
 
   build-docker:
