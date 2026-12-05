@@ -55,6 +55,7 @@ from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
 from .submission_auth import verify_submission_report_token
 from .submission_contract import ScopedSubmissionReport, SubmissionConflict, SubmissionScopeError
+from .submission_history import download_attempt, list_attempts
 from .utils.database import get_database_table_data
 from .utils.generic import (
     check_course_creation_namespace_permission,
@@ -680,6 +681,20 @@ def report_score(course_name: str, scope: ScopedSubmissionReport | None = None) 
         # Don't fail the request if grade calculation fails
 
     return result, HTTPStatus.OK
+
+
+@bp.get("/submissions/<task_name>")
+@requires_auth
+def list_submissions(course_name: str, task_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return list_attempts(app, course_name, task_name)
+
+
+@bp.get("/submissions/<task_name>/<int:submission_id>/snapshot")
+@requires_auth
+def download_submission(course_name: str, task_name: str, submission_id: int) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return download_attempt(app, course_name, task_name, submission_id)
 
 
 @bp.get("/score")

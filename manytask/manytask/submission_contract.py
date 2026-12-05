@@ -140,3 +140,19 @@ class RegisteredPush:
     before_sha: str | None
     course_name: str
     rms_user_id: str
+
+
+@dataclass(frozen=True)
+class SubmissionHistoryRow:
+    submission_id: int
+    verdict: str
+    submit_time: datetime
+    received_at: datetime
+    reported_score: int | None
+    applied_score: int | None
+    revision_sha: str | None
+    run_url: str | None
+    archive_state: ArchiveState | None
+    failure_stage: str | None = None
+    outcome: str | None = None
+    completed_at: datetime | None = None
