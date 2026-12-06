@@ -35,6 +35,7 @@ from .submission_contract import (
     SubmissionConflict,
     SubmissionScopeError,
 )
+from .submission_policy import submission_writes_enabled
 from .submission_reconciliation import reconcile_submissions
 
 _FETCH_TIMEOUT = 30
@@ -117,6 +118,7 @@ def _webhook_token(app: CustomFlask) -> str:
 
 def receive_gitlab_push(app: CustomFlask, course_name: str) -> tuple[dict[str, str | int], HTTPStatus]:
     read_token = _webhook_token(app)
+    _require_submission_writes(course_name)
     if request.headers.get("X-Gitlab-Event") != "Push Hook":
         abort(HTTPStatus.BAD_REQUEST, "Expected a GitLab Push Hook")
     payload = request.get_json()
@@ -175,8 +177,14 @@ def _trusted_reporter(app: CustomFlask) -> GitLabApi:
     return app.rms_api
 
 
+def _require_submission_writes(course_name: str) -> None:
+    if not submission_writes_enabled(course_name):
+        abort(HTTPStatus.SERVICE_UNAVAILABLE, "New submission history is paused for this course")
+
+
 def start_gitlab_run(app: CustomFlask, course_name: str) -> ResponseReturnValue:
     rms_api = _trusted_reporter(app)
+    _require_submission_writes(course_name)
     try:
         data = GitLabRunRequest.model_validate(request.get_json())
     except ValidationError:
@@ -212,6 +220,7 @@ def start_gitlab_run(app: CustomFlask, course_name: str) -> ResponseReturnValue:
 
 def finish_gitlab_run(app: CustomFlask, course_name: str, run_id: int) -> ResponseReturnValue:
     _trusted_reporter(app)
+    _require_submission_writes(course_name)
     try:
         data = GitLabRunCompletion.model_validate(request.get_json())
         completion = RunCompletion(data.outcome, data.failure_stage)
@@ -262,6 +271,8 @@ def reconcile_gitlab_submissions(course_name: str, project_id: int, hook_id: int
     if not isinstance(rms, GitLabApi) or app.submission_archive is None:
         raise click.ClickException("GitLab submission archiving is disabled")
     read_token = os.environ.get("MANYTASK_GITLAB_SUBMISSION_READ_TOKEN", "")
+    if apply and not submission_writes_enabled(course_name):
+        raise click.ClickException("New submission history is paused for this course")
     if apply and not read_token:
         raise click.ClickException("GitLab repository read credential is required for recovery")
 

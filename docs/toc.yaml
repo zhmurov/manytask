@@ -71,6 +71,8 @@ items:
         href: 04_administration/02_production.md
       - name: Deploy guide
         href: 04_administration/03_deploy_guide.md
+      - name: Recover submission history
+        href: 04_administration/04_submission_history_recovery.md
   - name: For developers
     items:
       - name: Development

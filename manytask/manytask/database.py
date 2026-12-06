@@ -2,7 +2,7 @@ import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Type, TypeVar, cast
+from typing import Any, Callable, Iterable, Iterator, Optional, Type, TypeVar, cast
 from zoneinfo import ZoneInfo
 
 from alembic import command
@@ -61,6 +61,7 @@ from .submission_contract import (
     SubmissionReceipt,
     SubmissionScopeError,
 )
+from .submission_policy import submission_writes_enabled
 from .utils.generic import calculate_percent
 from .verdict import SubmissionVerdict
 
@@ -650,6 +651,8 @@ class DataBaseApi(StorageApi):
 
     def register_submission_push(self, push: ProviderPush) -> int:
         """Register trusted provider metadata against the existing course enrollment."""
+        if not submission_writes_enabled(push.course_name):
+            raise SubmissionScopeError("New submission history is paused for this course")
         with self._session_create() as session, session.begin():
             course = self._get(session, models.Course, name=push.course_name)
             if course.status == CourseStatus.FINISHED:
@@ -690,13 +693,39 @@ class DataBaseApi(StorageApi):
         with self._session_create() as session:
             return self._submission_archive(self._get(session, models.SubmissionPush, id=push_id))
 
+    def iter_submission_archives(self, course_name: str) -> Iterator[tuple[str, SubmissionArchive]]:
+        query = (
+            select(models.SubmissionPush)
+            .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+            .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+            .where(models.Course.name == course_name)
+            .order_by(models.SubmissionPush.id)
+            .execution_options(yield_per=1)
+        )
+        with self._session_create() as session:
+            for push in session.scalars(query):
+                yield push.event_id, self._submission_archive(push)
+
+    @staticmethod
+    def _submission_push_for_write(session: Session, push_id: int) -> models.SubmissionPush:
+        push, course_name = session.execute(
+            select(models.SubmissionPush, models.Course.name)
+            .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+            .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+            .where(models.SubmissionPush.id == push_id)
+            .with_for_update(of=models.SubmissionPush)
+        ).one()
+        if not submission_writes_enabled(course_name):
+            raise SubmissionScopeError("New submission history is paused for this course")
+        return push
+
     def store_submission_archive(
         self, push_id: int, state: ArchiveState, archive: ArchiveObject | None = None
     ) -> SubmissionArchive:
         if (state is ArchiveState.READY) != (archive is not None):
             raise ValueError("A ready snapshot requires verified archive metadata")
         with self._session_create() as session, session.begin():
-            push = session.query(models.SubmissionPush).filter_by(id=push_id).with_for_update().one()
+            push = self._submission_push_for_write(session, push_id)
             if push.archive_state == ArchiveState.READY:
                 existing = self._submission_archive(push)
                 if archive is not None and archive != existing.object:
@@ -713,7 +742,7 @@ class DataBaseApi(StorageApi):
     def start_submission_run(self, push_id: int, registration: RunRegistration) -> int:
         """Reserve the set of tasks once per CI run, independent of delivery retries."""
         with self._session_create() as session, session.begin():
-            push = session.query(models.SubmissionPush).filter_by(id=push_id).with_for_update().one()
+            push = self._submission_push_for_write(session, push_id)
             values = asdict(registration)
             values["tasks"] = list(registration.tasks)
             run = (
@@ -769,6 +798,8 @@ class DataBaseApi(StorageApi):
     def finish_submission_run(
         self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
     ) -> datetime:
+        if not submission_writes_enabled(course_name):
+            raise SubmissionScopeError("New submission history is paused for this course")
         with self._session_create() as session, session.begin():
             run = session.scalars(
                 select(models.SubmissionRun)
@@ -842,6 +873,9 @@ class DataBaseApi(StorageApi):
 
         Membership must already exist. Task lookup is scoped to that course.
         """
+        records_history = submission_writes_enabled(course_name)
+        if submission.run_id is not None and not records_history:
+            raise SubmissionScopeError("New submission history is paused for this course")
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
@@ -862,25 +896,27 @@ class DataBaseApi(StorageApi):
                         .one_or_none()
                     )
                     final_score = previous_grade.score if previous_grade else 0
-                session.add(
-                    models.Submission(
-                        user_on_course_id=user_on_course.id,
-                        task_id=task.id,
-                        verdict=submission.verdict.value,
-                        score=submission.score,
-                        applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
-                        submit_time=submission.submit_time,
-                        run_id=submission.run_id,
-                        response_score=final_score if submission.run_id is not None else None,
+                if records_history:
+                    session.add(
+                        models.Submission(
+                            user_on_course_id=user_on_course.id,
+                            task_id=task.id,
+                            verdict=submission.verdict.value,
+                            score=submission.score,
+                            applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
+                            submit_time=submission.submit_time,
+                            run_id=submission.run_id,
+                            response_score=final_score if submission.run_id is not None else None,
+                        )
                     )
-                )
                 session.commit()
                 logger.info(
-                    "Recorded submission for user=%s, course=%s, task=%s, verdict=%s",
+                    "Processed submission for user=%s, course=%s, task=%s, verdict=%s, journal=%s",
                     username,
                     course_name,
                     task_name,
                     submission.verdict,
+                    records_history,
                 )
                 return SubmissionReceipt(final_score, submission.submit_time, submission.verdict)
             except Exception:

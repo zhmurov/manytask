@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from importlib import import_module
 from pathlib import Path
+from shutil import copytree
 from typing import Any
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -19,8 +20,10 @@ from flask import Response
 from flask import session as flask_session
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UndefinedTable, UniqueViolation
 from sqlalchemy import event, inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DataError, IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session, sessionmaker
+from testcontainers.postgres import PostgresContainer
 
 from manytask.abstract import StudentCourseScores, SubmissionReport, TaskScore
 from manytask.api import bp as api_bp
@@ -59,9 +62,16 @@ from manytask.models import (
     UserOnNamespace,
     UserOnNamespaceRole,
 )
-from manytask.submission_archive import archive_submission
+from manytask.submission_archive import archive_submission, read_archive
 from manytask.submission_auth import issue_submission_report_token
-from manytask.submission_contract import ArchiveState, ProviderPush, RunRegistration, SubmissionConflict
+from manytask.submission_backup import audit_submission_backup
+from manytask.submission_contract import (
+    ArchiveState,
+    ProviderPush,
+    RunRegistration,
+    SubmissionConflict,
+    SubmissionScopeError,
+)
 from manytask.utils.flask import get_courses
 from manytask.verdict import SubmissionVerdict
 from manytask.web import course_bp, instance_admin_bp
@@ -2797,3 +2807,116 @@ def test_student_submission_history_and_snapshot_are_private(
     with client.session_transaction() as browser_session:
         browser_session["manytask"] = {"username": TEST_USERNAME_1}
     assert client.get(success["download_url"]).status_code == HTTPStatus.FORBIDDEN
+
+
+def test_pilot_pause_preserves_old_history_and_legacy_scoring(
+    submission_app: Any, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MANYTASK_SUBMISSION_WRITE_COURSES", FIRST_COURSE_NAME)
+    first = _post_submission(submission_app, score="50")
+    assert first.status_code == HTTPStatus.OK
+    assert session.query(Submission).count() == 1
+
+    monkeypatch.setenv("MANYTASK_SUBMISSION_WRITE_COURSES", "")
+    second = _post_submission(submission_app, score="70")
+    assert second.status_code == HTTPStatus.OK
+    assert second.json["score"] == int("70")
+    rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
+    with pytest.raises(SubmissionScopeError):
+        submission_app.storage_api.register_submission_push(
+            ProviderPush("gitlab", "paused", "repo-1", "f" * 40, None, FIRST_COURSE_NAME, rms_id)
+        )
+    session.expire_all()
+    assert session.query(Submission).one().score == int("50")
+    assert session.query(Grade).one().score == int("70")
+
+
+def test_submission_archive_backup_recovers_in_empty_database(
+    postgres_container: PostgresContainer,
+    first_course_config: CourseConfig,
+    first_course_deadlines_config: ManytaskDeadlinesConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    course_name = FIRST_COURSE_NAME
+    origin_db = "submission_archive_source"
+    restored_db = "submission_archive_restore"
+    fixture_admin = "submission_restore_admin"
+    dump = "/tmp/manytask-submission-recovery.dump"
+
+    def postgres_command(*args: str) -> None:
+        result = postgres_container.exec(list(args))
+        assert result.exit_code == 0, result.output.decode()
+
+    def storage(database: str, *, migrate: bool = False) -> DataBaseApi:
+        url = make_url(postgres_container.get_connection_url()).set(database=database)
+        return DataBaseApi(DatabaseConfig(url.render_as_string(hide_password=False), fixture_admin, migrate))
+
+    class DirectoryArchive:
+        def __init__(self, path: Path) -> None:
+            self.path = path
+
+        def put(self, key: str, content: bytes) -> None:
+            path = self.path / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        def get(self, key: str, max_bytes: int) -> bytes:
+            with (self.path / key).open("rb") as stream:
+                return stream.read(max_bytes + 1)
+
+    for database in (origin_db, restored_db):
+        postgres_command("createdb", "--username", postgres_container.username, database)
+
+    monkeypatch.setenv("MANYTASK_SUBMISSION_WRITE_COURSES", course_name)
+    origin = storage(origin_db, migrate=True)
+    create_course(origin, first_course_config, first_course_deadlines_config)
+    create_user(origin)
+    origin.sync_user_on_course(course_name, TEST_USERNAME, False)
+    user = origin.get_stored_user_by_username(TEST_USERNAME)
+    repo, revision = build_student_repo(tmp_path)
+    push_id = origin.register_submission_push(
+        ProviderPush("gitlab", "backup-event", "repo-1", revision, None, course_name, user.rms_id)
+    )
+    old_archive = DirectoryArchive(tmp_path / "source-archive")
+    archived = archive_submission(origin, old_archive, push_id, repo)
+    assert archived.state is ArchiveState.READY
+    run_id = origin.start_submission_run(push_id, RunRegistration("backup-run", ("task_0_0",), "config", "checker"))
+    score = 80
+    origin.store_submission(
+        course_name,
+        TEST_USERNAME,
+        "task_0_0",
+        SubmissionReport(datetime.now(timezone.utc), score=score, run_id=run_id),
+        lambda *_: score,
+    )
+
+    monkeypatch.setenv("MANYTASK_SUBMISSION_WRITE_COURSES", "")
+    postgres_command("pg_dump", "--username", postgres_container.username, "--format=custom", "--file", dump, origin_db)
+    postgres_command(
+        "pg_restore",
+        "--username",
+        postgres_container.username,
+        "--exit-on-error",
+        "--single-transaction",
+        "--no-owner",
+        "--no-privileges",
+        "--dbname",
+        restored_db,
+        dump,
+    )
+    restored_archive = DirectoryArchive(tmp_path / "restored-archive")
+    copytree(old_archive.path, restored_archive.path)
+    restored = storage(restored_db)
+
+    before = list(audit_submission_backup(origin, old_archive, course_name))
+    assert before[0].state == "verified"
+    assert list(audit_submission_backup(restored, restored_archive, course_name)) == before
+    attempt = restored.list_submission_history(course_name, TEST_USERNAME, "task_0_0", before_id=None, limit=1)[0]
+    assert attempt.applied_score == score
+    metadata = restored.get_task_submission_archive(course_name, TEST_USERNAME, "task_0_0", attempt.submission_id)
+    assert metadata == archived
+    assert metadata.object is not None
+    assert read_archive(restored_archive, metadata.object) == read_archive(old_archive, metadata.object)
+    origin.engine.dispose()
+    restored.engine.dispose()
