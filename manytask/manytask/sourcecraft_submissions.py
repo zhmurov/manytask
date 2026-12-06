@@ -1,12 +1,19 @@
 """Accept SourceCraft push deliveries and archive the registered revision."""
 
+import base64
 import hmac
+import json
 import os
 import re
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
+from dataclasses import asdict
 from http import HTTPStatus
-from typing import Any
+from pathlib import Path
+from typing import IO, Any
 
-from flask import abort, request
+import click
+from flask import abort, current_app, request
 from flask.typing import ResponseReturnValue
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import NoResultFound
@@ -27,6 +34,7 @@ from .submission_contract import (
     SubmissionConflict,
     SubmissionScopeError,
 )
+from .submission_reconciliation import reconcile_submissions
 
 _EVENT = "repository.push"
 _HEX_SHA = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
@@ -51,12 +59,16 @@ def parse_sourcecraft_push(payload: object, event_id: str, course_name: str) -> 
     )
 
 
+def valid_sourcecraft_signature(secret: str, supplied: str, body: bytes) -> bool:
+    expected = hmac.new(secret.encode(), body, "sha256").hexdigest()
+    return bool(secret and re.fullmatch(r"[a-f0-9]{64}", supplied) and hmac.compare_digest(supplied, expected))
+
+
 def receive_sourcecraft_push(app: CustomFlask, course_name: str) -> tuple[dict[str, str | int], HTTPStatus]:
     secret = os.environ.get("MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET", "")
     supplied = request.headers.get("X-Src-Signature", "")
     request.max_content_length = 8 * 1024 * 1024
-    expected = hmac.new(secret.encode(), request.get_data(), "sha256").hexdigest()
-    if not secret or not re.fullmatch(r"[a-f0-9]{64}", supplied) or not hmac.compare_digest(supplied, expected):
+    if not valid_sourcecraft_signature(secret, supplied, request.get_data()):
         abort(HTTPStatus.FORBIDDEN, "Invalid SourceCraft signature")
     if request.headers.get("X-Src-Event") != _EVENT:
         abort(HTTPStatus.BAD_REQUEST, "Expected a repository.push event")
@@ -176,3 +188,58 @@ def finish_sourcecraft_run(app: CustomFlask, course_name: str, run_id: int) -> R
     except NoResultFound:
         abort(HTTPStatus.NOT_FOUND, "Registered SourceCraft run not found")
     return {"run_id": run_id, "outcome": data.outcome.value, "completed_at": finished.isoformat()}
+
+
+def _read_retained_sourcecraft_deliveries(stream: IO[bytes], course_name: str, secret: str) -> Iterator[ProviderPush]:
+    for line_number, row in enumerate(stream, start=1):
+        try:
+            if len(row) > 12 * 1024 * 1024:
+                raise ValueError("Delivery payload is too large")
+            delivery = json.loads(row)
+            body = base64.b64decode(delivery["body_base64"], validate=True)
+            if delivery["event"] != _EVENT or not valid_sourcecraft_signature(secret, delivery["signature"], body):
+                raise ValueError("Invalid SourceCraft delivery signature")
+            candidate = parse_sourcecraft_push(json.loads(body), delivery["event_id"], course_name)
+        except (KeyError, TypeError, ValueError) as error:
+            raise click.ClickException(f"Invalid SourceCraft delivery on line {line_number}") from error
+        if candidate is not None:
+            yield candidate
+
+
+@click.command("reconcile-sourcecraft-submissions")
+@click.argument("course_name")
+@click.argument("retained_deliveries", type=click.File("rb"))
+@click.option("--apply", is_flag=True, help="Register confirmed pushes and recover missing archives.")
+def reconcile_sourcecraft_deliveries(course_name: str, retained_deliveries: IO[bytes], *, apply: bool) -> None:
+    app: CustomFlask = current_app  # type: ignore
+    rms = app.rms_api
+    if not isinstance(rms, SourceCraftApi) or app.submission_archive is None:
+        raise click.ClickException("SourceCraft submission archiving is disabled")
+    secret = os.environ.get("MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET", "")
+    read_token = os.environ.get("MANYTASK_SOURCECRAFT_SUBMISSION_READ_TOKEN", "")
+    if not secret or apply and not read_token:
+        raise click.ClickException("SourceCraft reconciliation needs the webhook secret and a read token when applying")
+    course = app.storage_api.get_course(course_name)
+    if course is None:
+        raise click.ClickException("Course not found")
+    verified_urls: dict[tuple[str, str], str] = {}
+
+    def candidates() -> Iterator[ProviderPush]:
+        for push in _read_retained_sourcecraft_deliveries(retained_deliveries, course_name, secret):
+            key = (push.repository_id, push.rms_user_id)
+            if key not in verified_urls:
+                try:
+                    verified_urls[key] = rms.resolve_submission_repository(course, *key)
+                except RmsApiException as error:
+                    raise click.ClickException("A signed delivery is outside the verified course roster") from error
+            yield push
+
+    def open_repository(push: ProviderPush) -> AbstractContextManager[Path]:
+        clone_url = verified_urls[(push.repository_id, push.rms_user_id)]
+        return provider_snapshot_repository(clone_url, "git", push.revision_sha, read_token)
+
+    for result in reconcile_submissions(
+        app.storage_api, app.submission_archive, candidates(), open_repository, apply=apply
+    ):
+        runs = [] if result.push_id is None else app.storage_api.list_submission_provider_runs(result.push_id)
+        click.echo(json.dumps({**asdict(result), "provider_run_ids": runs}, sort_keys=True))
