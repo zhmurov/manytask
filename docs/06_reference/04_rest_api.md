@@ -66,6 +66,9 @@ the scoped credentials and records the terminal run at
 `infrastructure_error`; include `failure_stage` when known. A coordinator can finish
 after a failed or canceled job even when it receives no task result.
 
+### SourceCraft push notifications
+
+Point a SourceCraft `repository.push` webhook at `POST /api/<course_name>/submissions/sourcecraft/push`. Use a signing key configured in `MANYTASK_SOURCECRAFT_SUBMISSION_WEBHOOK_SECRET` and a separate read credential in `MANYTASK_SOURCECRAFT_SUBMISSION_READ_TOKEN`. Manytask verifies the signed request, repository ID, and enrolled pusher before capturing the exact SHA. The response includes `push_id` and `archive_state`. Tag updates and branch deletions return 204.
 Use `flask api reconcile-gitlab-submissions COURSE PROJECT_ID HOOK_ID` to compare confirmed
 GitLab deliveries with the submission journal and archive checksum. It prints one JSON record
 per event. Add `--apply` to register missing pushes and recover missing or corrupted snapshots
