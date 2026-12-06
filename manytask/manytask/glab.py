@@ -773,6 +773,10 @@ class GitLabApi(RmsApi, AuthApi):
             raise RmsApiException("GitLab pipeline is for a different revision")
         return str(pipeline.web_url)
 
+    def submission_hook_deliveries(self, project_id: int, hook_id: int) -> list[dict[str, Any]]:
+        deliveries = self._gitlab.http_list(f"/projects/{project_id}/hooks/{hook_id}/events", get_all=True)
+        return list(deliveries)
+
     def list_group_projects(self, group_path: str) -> list[str]:
         group = self._get_group_by_name(group_path)
         return [project.path_with_namespace for project in group.projects.list(get_all=True)]

@@ -50,7 +50,7 @@ from .config import (
 )
 from pydantic import BaseModel
 from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
-from .gitlab_submissions import finish_gitlab_run, receive_gitlab_push, start_gitlab_run
+from .gitlab_submissions import finish_gitlab_run, receive_gitlab_push, reconcile_gitlab_submissions, start_gitlab_run
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
 from .submission_auth import verify_submission_report_token
@@ -68,6 +68,7 @@ from .verdict import SubmissionVerdict
 logger = logging.getLogger(__name__)
 bp = Blueprint("api", __name__, url_prefix="/api/<course_name>")
 namespace_bp = Blueprint("namespace_api", __name__, url_prefix="/api")
+bp.cli.add_command(reconcile_gitlab_submissions)
 
 
 def __get_course_or_not_found(storage_api: StorageApi, course_name: str) -> Course:

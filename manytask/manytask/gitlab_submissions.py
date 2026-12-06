@@ -1,18 +1,21 @@
 """Receive a trusted GitLab push and archive its exact student revision."""
 
 import base64
+import json
 import os
 import re
 import secrets
 import subprocess
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import asdict
 from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
-from flask import abort, request
+import click
+from flask import abort, current_app, request
 from flask.typing import ResponseReturnValue
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import NoResultFound
@@ -32,6 +35,7 @@ from .submission_contract import (
     SubmissionConflict,
     SubmissionScopeError,
 )
+from .submission_reconciliation import reconcile_submissions
 
 _FETCH_TIMEOUT = 30
 _PROJECT_ID = re.compile(r"[1-9][0-9]{0,18}")
@@ -220,3 +224,58 @@ def finish_gitlab_run(app: CustomFlask, course_name: str, run_id: int) -> Respon
     except SubmissionConflict:
         abort(HTTPStatus.CONFLICT, "This run already has a different completion")
     return {"run_id": run_id, "outcome": data.outcome.value, "completed_at": completed_at.isoformat()}
+
+
+def _read_gitlab_deliveries(
+    app: CustomFlask, course_name: str, project_id: int, hook_id: int
+) -> Iterator[ProviderPush]:
+    assert isinstance(app.rms_api, GitLabApi)
+    course = app.storage_api.get_course(course_name)
+    if course is None:
+        raise click.ClickException("Course not found")
+    _, user = app.rms_api.resolve_submission_project(course, str(project_id))
+    for delivery in app.rms_api.submission_hook_deliveries(project_id, hook_id):
+        payload = delivery.get("request_data")
+        headers = delivery.get("request_headers")
+        if not isinstance(payload, dict) or not isinstance(headers, list):
+            continue
+        if payload.get("object_kind") != "push" or str(payload.get("project_id")) != str(project_id):
+            continue
+        event_headers = {
+            str(header.get("key", "")).lower(): header.get("value") for header in headers if isinstance(header, dict)
+        }
+        event_id = event_headers.get("idempotency-key") or event_headers.get("x-gitlab-event-uuid")
+        revision = payload.get("after")
+        if not isinstance(event_id, str) or not isinstance(revision, str) or not revision.strip("0"):
+            continue
+        yield ProviderPush("gitlab", event_id, str(project_id), revision, payload.get("before"), course_name, user.id)
+
+
+@click.command("reconcile-gitlab-submissions")
+@click.argument("course_name")
+@click.argument("project_id", type=click.IntRange(min=1))
+@click.argument("hook_id", type=click.IntRange(min=1))
+@click.option("--apply", is_flag=True, help="Register and recover confirmed missing events and archive objects.")
+def reconcile_gitlab_submissions(course_name: str, project_id: int, hook_id: int, *, apply: bool) -> None:
+    app: CustomFlask = current_app  # type: ignore
+    rms = app.rms_api
+    if not isinstance(rms, GitLabApi) or app.submission_archive is None:
+        raise click.ClickException("GitLab submission archiving is disabled")
+    read_token = os.environ.get("MANYTASK_GITLAB_SUBMISSION_READ_TOKEN", "")
+    if apply and not read_token:
+        raise click.ClickException("GitLab repository read credential is required for recovery")
+
+    def open_repository(push: ProviderPush) -> AbstractContextManager[Path]:
+        course = app.storage_api.get_course(push.course_name)
+        if course is None:
+            raise RevisionUnavailable("The course is unavailable")
+        path, user = rms.resolve_submission_project(course, push.repository_id)
+        if user.id != push.rms_user_id:
+            raise RevisionUnavailable("The student repository assignment has changed")
+        return gitlab_snapshot_repository(rms.base_url, path, push.revision_sha, read_token, verify_ssl=rms.verify_ssl)
+
+    candidates = _read_gitlab_deliveries(app, course_name, project_id, hook_id)
+    for result in reconcile_submissions(
+        app.storage_api, app.submission_archive, candidates, open_repository, apply=apply
+    ):
+        click.echo(json.dumps(asdict(result), sort_keys=True))
