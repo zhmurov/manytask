@@ -84,6 +84,9 @@ def receive_sourcecraft_push(app: CustomFlask, course_name: str) -> tuple[dict[s
     course = app.storage_api.get_course(course_name)
     if course is None:
         abort(HTTPStatus.NOT_FOUND, "Course not found")
+    enrolled = app.storage_api.get_stored_user_by_rms_id(push.rms_user_id)
+    if enrolled is None or app.storage_api.student_repository_access(course_name, enrolled.username)[1]:
+        abort(HTTPStatus.FORBIDDEN, "The student's course repository access is unavailable")
     try:
         clone_url = app.rms_api.resolve_submission_repository(course, push.repository_id, push.rms_user_id)
         push_id = app.storage_api.register_submission_push(push)
