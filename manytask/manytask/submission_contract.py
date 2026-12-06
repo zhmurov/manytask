@@ -77,3 +77,10 @@ class SubmissionReceipt:
     submit_time: datetime
     verdict: SubmissionVerdict
     inserted: bool = True
+
+
+@dataclass(frozen=True)
+class ScopedSubmissionReport:
+    run_id: int
+    rms_user_id: str
+    submit_time: datetime
