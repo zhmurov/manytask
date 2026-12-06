@@ -34,7 +34,14 @@ from manytask.config import (
     ProtectedBranchConfig,
 )
 from manytask.course import Course as ManytaskCourse
-from manytask.course import CourseConfig, CourseStatus, ManytaskDeadlinesType, ProtectedBranchSettings
+from manytask.course import (
+    CourseConfig,
+    CourseProvisioning,
+    CourseSetupStep,
+    CourseStatus,
+    ManytaskDeadlinesType,
+    ProtectedBranchSettings,
+)
 from manytask.database import (
     CourseNotEmptyError,
     DataBaseApi,
@@ -2675,6 +2682,44 @@ def test_store_zero_score_does_not_mark_large_task_solved(db_api_with_initialize
     assert db_api.get_solved_tasks(FIRST_COURSE_NAME, TEST_USERNAME) == {"task_5_0"}
 
 
+def test_course_provisioning_checkpoints_survive_failed_later_steps(
+    db_api_with_initialized_first_course, first_course_config
+) -> None:
+    db = db_api_with_initialized_first_course
+    progress = CourseProvisioning(None, "resume-course", None, None, "test-setup")
+    config = replace(
+        first_course_config,
+        course_name="resume-course",
+        gitlab_course_group="resume-course",
+        token="resume-token",
+        provisioning=progress,
+    )
+    assert db.create_course(config)
+    assert not db.create_course(replace(config, course_name="other-course", token="other-token"))
+
+    persisted = replace(progress, resources={"course group": "123"})
+    assert db.advance_course_provisioning(config.course_name, lambda course: persisted) == persisted
+
+    def fail_step(course: ManytaskCourse) -> CourseProvisioning | None:
+        assert course.provisioning == persisted
+        raise RuntimeError("temporary RMS failure")
+
+    with pytest.raises(RuntimeError, match="temporary RMS failure"):
+        db.advance_course_provisioning(config.course_name, fail_step)
+
+    assert db.get_course(config.course_name).provisioning == persisted
+    assert db.advance_course_provisioning(config.course_name, lambda course: None) is None
+    assert db.get_course(config.course_name).provisioning is None
+
+
+def _set_push_time_within_deadline(session: Session, push_id: int) -> datetime:
+    # The course fixture has fixed deadlines, while push registration uses the database clock.
+    received_at = datetime(2000, 2, 1, tzinfo=timezone.utc)
+    session.query(SubmissionPush).filter_by(id=push_id).one().received_at = received_at
+    session.commit()
+    return received_at
+
+
 def test_versioned_report_deduplication_and_run_scope(submission_app: Any, session: Session) -> None:
     first_score, manual_score, next_score = 50, 65, 80
     expected_attempts = 2
@@ -2687,10 +2732,7 @@ def test_versioned_report_deduplication_and_run_scope(submission_app: Any, sessi
         db_api.register_submission_push(replace(push, repository_id="repo-2"))
 
     registration = RunRegistration("pipeline-job-1", ("task_0_0",), "config-1", "0.5")
-    # Make the trusted server timestamp fit the fixture's course deadlines.
-    trusted_time = datetime(2000, 2, 1, tzinfo=timezone.utc)
-    session.query(SubmissionPush).filter_by(id=push_id).one().received_at = trusted_time
-    session.commit()
+    trusted_time = _set_push_time_within_deadline(session, push_id)
     run_id = db_api.start_submission_run(push_id, registration)
     assert db_api.start_submission_run(push_id, registration) == run_id
     wrong_course = issue_submission_report_token(submission_app.secret_key, SECOND_COURSE_NAME, run_id, "task_0_0")
@@ -2746,3 +2788,69 @@ def test_snapshot_verification_and_retry(submission_app: Any, session: Session, 
     assert json.loads(result.object.manifest)["revision_sha"] == revision
     assert db_api.get_submission_archive(push_id) == result
     assert db_api.store_submission_archive(push_id, ArchiveState.FAILED) == result
+
+
+def test_student_submission_history_and_snapshot_are_private(
+    submission_app: Any, session: Session, tmp_path: Path
+) -> None:
+    db = submission_app.storage_api
+    repo, revision = build_student_repo(tmp_path)
+    rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
+    push = ProviderPush("gitlab", "event-history", "repo-1", revision, None, FIRST_COURSE_NAME, rms_id)
+    push_id = db.register_submission_push(push)
+    _set_push_time_within_deadline(session, push_id)
+    run_id = db.start_submission_run(push_id, RunRegistration("pipeline-job", ("task_0_0",), "config-1", "checker"))
+    assert _post_submission(submission_app, run_id=run_id, score="50").status_code == HTTPStatus.OK
+    assert _post_submission(submission_app, verdict="FAIL").status_code == HTTPStatus.OK
+
+    objects: dict[str, bytes] = {}
+    archive = MagicMock()
+    archive.put.side_effect = objects.__setitem__
+    archive.get.side_effect = lambda key, _: objects[key]
+    assert archive_submission(db, archive, push_id, repo).state is ArchiveState.READY
+    submission_app.submission_archive = archive
+    submission_app.debug = True  # Access policy is tested separately from the OAuth transport.
+    client = submission_app.test_client()
+    path = f"/api/{FIRST_COURSE_NAME}/submissions/task_0_0"
+    assert client.get(path).status_code == HTTPStatus.FORBIDDEN
+    with client.session_transaction() as browser_session:
+        browser_session["manytask"] = {"username": TEST_USERNAME}
+    history = client.get(path)
+    assert history.status_code == HTTPStatus.OK
+    assert history.cache_control.no_store
+    failure, success = history.json["attempts"]
+    assert failure["verdict"] == "FAIL"
+    assert failure["download_url"] is None
+    assert success["revision_sha"] == revision
+    assert success["reported_score"] == success["applied_score"] == int("50")
+
+    snapshot = client.get(success["download_url"])
+    assert snapshot.status_code == HTTPStatus.OK
+    assert snapshot.mimetype == "application/zip"
+    assert snapshot.data == next(iter(objects.values()))
+    assert snapshot.cache_control.no_store
+    assert client.get(path, query_string={"username": TEST_USERNAME_1}).status_code == HTTPStatus.FORBIDDEN
+    assert (
+        client.get(f"/api/{FIRST_COURSE_NAME}/submissions/task_0_1/{success['submission_id']}/snapshot").status_code
+        == HTTPStatus.NOT_FOUND
+    )
+
+    with client.session_transaction() as browser_session:
+        browser_session["manytask"] = {"username": TEST_USERNAME_1}
+    assert client.get(success["download_url"]).status_code == HTTPStatus.FORBIDDEN
+
+
+def test_course_setup_confirmations_persist_independently_of_observed_tasks(
+    db_api_with_initialized_first_course, first_course_config
+) -> None:
+    db = db_api_with_initialized_first_course
+    course = first_course_config.course_name
+    progress = db.get_course_setup_progress(course)
+    assert progress.configuration_has_tasks
+    assert not progress.has_recorded_score
+    assert not progress.confirmed
+
+    db.set_course_setup_confirmation(course, CourseSetupStep.RUNNER, True)
+    db.set_course_setup_confirmation(course, CourseSetupStep.IMAGE, True)
+    db.set_course_setup_confirmation(course, CourseSetupStep.RUNNER, False)
+    assert db.get_course_setup_progress(course).confirmed == {CourseSetupStep.IMAGE}

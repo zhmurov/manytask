@@ -1521,11 +1521,23 @@ def test_is_admin_missing_rms_username(app):
     assert b"rms_username" in response.data
 
 
-def test_is_admin_empty_rms_username(app):
+@pytest.mark.parametrize(
+    "query_string",
+    [
+        {"rms_username": ""},
+        {"rms_id": ""},
+        {"rms_username": " \t"},
+        {"rms_id": " \t"},
+        {"rms_username": TEST_USERNAME, "rms_id": ""},
+        {"rms_username": "", "rms_id": "test-id"},
+        {"rms_username": TEST_USERNAME, "rms_id": "test-id"},
+    ],
+)
+def test_is_admin_invalid_identity(app, query_string):
     client = app.test_client()
     headers = {"Authorization": f"Bearer {os.environ['MANYTASK_COURSE_TOKEN']}"}
 
-    response = client.get(f"/api/{TEST_COURSE_NAME}/is_admin?rms_username=", headers=headers)
+    response = client.get(f"/api/{TEST_COURSE_NAME}/is_admin", headers=headers, query_string=query_string)
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
     assert b"rms_username" in response.data

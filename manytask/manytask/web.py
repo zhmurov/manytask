@@ -2,6 +2,7 @@ import logging
 import re
 import secrets
 from http import HTTPStatus
+from uuid import uuid4
 
 import gitlab
 from authlib.integrations.flask_client import OAuth
@@ -30,7 +31,16 @@ from .auth import (
     valid_manytask_session,
     valid_rms_session,
 )
-from .course import Course, CourseConfig, CourseStatus, get_current_time
+from .course import (
+    Course,
+    CourseConfig,
+    CourseProvisioning,
+    CourseRepository,
+    CourseSetupStep,
+    CourseStatus,
+    get_current_time,
+)
+from .course_provisioning import provision_course_step
 from .database import (
     UNBOUND_INSTANCE_ADMIN_AUTH_ID,
     UNBOUND_INSTANCE_ADMIN_RMS_ID,
@@ -38,6 +48,7 @@ from .database import (
     UserIdentityConflictError,
 )
 from .main import CustomFlask
+from .sourcecraft import SourceCraftApi
 from .utils.flask import check_if_current_user_is_instance_admin, get_courses, has_role
 from .utils.generic import (
     check_course_creation_namespace_permission,
@@ -63,8 +74,8 @@ instance_admin_bp = Blueprint("instance_admin", __name__, url_prefix="/instance_
 def _private_repo_form_error(
     rms: str, repo_path: str, course_group: str, public_repo: str, use_template: bool, language: str
 ) -> str | None:
-    if rms != "gitlab":
-        return "Private repository creation is only available for GitLab"
+    if rms == "sourcecraft":
+        return _sourcecraft_private_repo_form_error(repo_path, course_group, public_repo, use_template)
     if not course_group or not repo_path.startswith(f"{course_group}/"):
         return "Private repository must be inside the course group"
     if repo_path == public_repo:
@@ -75,6 +86,177 @@ def _private_repo_form_error(
     if use_template and language not in {"python", "cpp", "bash", "go", "rust"}:
         return "Select a supported programming language"
     return None
+
+
+def _sourcecraft_private_repo_form_error(
+    repo_path: str, course_group: str, public_repo: str, use_template: bool
+) -> str | None:
+    if use_template:
+        return "SourceCraft private repositories start with a README. Publish the course template after setup."
+    if (
+        repo_path == public_repo
+        or not repo_path.startswith(f"{course_group}-")
+        or normalize_string(repo_path) != repo_path
+    ):
+        return "Choose a separate private repository slug under the SourceCraft course prefix"
+    return None
+
+
+def _render_course_creation(app: CustomFlask, error_message: str | None = None) -> str:
+    return render_template(
+        app.create_course_template,
+        generated_token=generate_token_hex(24),
+        error_message=error_message,
+        rms=app.app_config.rms,
+        labels=app.create_course_labels,
+    )
+
+
+def _resolve_private_course_binding(
+    app: CustomFlask,
+    address: str,
+    create_private_repo: bool,
+    course_slug: str,
+    public_repo: str,
+    students_group: str,
+    parent_id: int | None,
+) -> CourseRepository | None:
+    if not address:
+        return None
+    if create_private_repo:
+        raise RmsApiException("Choose either an existing private repository or creation from scratch")
+    if app.app_config.rms == "sourcecraft":
+        private_repo = app.rms_api.verify_private_course_repository(
+            address, course_slug, parent_id, session["rms"]["rms_id"]
+        )
+        slug = private_repo.path.rsplit("/", 1)[-1]
+        if slug in {public_repo, students_group} or slug.startswith(f"{students_group}-"):
+            raise RmsApiException("Select a private repository separate from the public and student repositories")
+        return private_repo
+    course_group = public_repo.rpartition("/")[0]
+    if app.app_config.rms != "gitlab" or course_group.rsplit("/", 1)[-1] != course_slug:
+        raise RmsApiException("Select an existing private repository under the selected GitLab course group")
+    if students_group.rpartition("/")[0] != course_group:
+        raise RmsApiException("The students group must belong to the course group")
+    private_repo = app.rms_api.verify_private_course_repository(
+        address, course_group, parent_id, session["rms"]["rms_id"]
+    )
+    if private_repo.path == public_repo or private_repo.path.startswith(f"{students_group}/"):
+        raise RmsApiException("Select a private repository separate from the public repository and students group")
+    return private_repo
+
+
+def _new_course_provisioning(
+    app: CustomFlask,
+    settings: CourseConfig,
+    parent_group_id: int | None,
+    course_slug: str,
+    private_repo_path: str | None,
+    template_language: str | None,
+) -> CourseProvisioning:
+    if app.app_config.rms == "sourcecraft":
+        slugs = (course_slug, settings.gitlab_course_public_repo, settings.gitlab_course_students_group)
+        if (
+            any(not slug or normalize_string(slug) != slug for slug in slugs)
+            or not all(slug.startswith(f"{course_slug}-") for slug in slugs[1:])
+            or slugs[1] == slugs[2]
+            or slugs[1].startswith(f"{slugs[2]}-")
+        ):
+            raise RmsApiException("The SourceCraft repository slugs must be separate and use the same course prefix")
+        return CourseProvisioning(
+            parent_group_id, course_slug, private_repo_path, template_language, uuid4().hex, provider="sourcecraft"
+        )
+    namespace = app.rms_api.get_group_path_by_id(parent_group_id) if parent_group_id is not None else None
+    if parent_group_id is not None and not namespace:
+        raise RmsApiException("The selected namespace group could not be verified")
+    group = f"{namespace}/{course_slug}" if namespace else course_slug
+    paths = (settings.gitlab_course_public_repo, settings.gitlab_course_students_group)
+    if (
+        settings.gitlab_course_group != group
+        or paths[0] == paths[1]
+        or any(path.rpartition("/")[0] != group for path in paths)
+        or any(
+            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", slug)
+            for slug in (course_slug, *(path.rsplit("/", 1)[-1] for path in paths))
+        )
+    ):
+        raise RmsApiException("The GitLab project and group paths must belong to the selected namespace and course")
+    if private_repo_path is not None and f"{group}/{private_repo_path}".startswith(f"{paths[1]}/"):
+        raise RmsApiException("The private repository must be separate from the students group")
+    return CourseProvisioning(parent_group_id, course_slug, private_repo_path, template_language, uuid4().hex)
+
+
+def _finish_course_creation(
+    app: CustomFlask,
+    settings: CourseConfig,
+    parent_group_id: int | None,
+    course_slug: str,
+    private_repo_path: str | None,
+    template_language: str | None,
+) -> ResponseReturnValue:
+    try:
+        if app.app_config.rms in {"gitlab", "sourcecraft"}:
+            settings.provisioning = _new_course_provisioning(
+                app, settings, parent_group_id, course_slug, private_repo_path, template_language
+            )
+        else:
+            _provision_course_resources(
+                app, settings, parent_group_id, course_slug, private_repo_path, template_language
+            )
+    except RmsApiException as exc:
+        return _render_course_creation(app, str(exc))
+
+    except Exception as exc:
+        logger.error("Could not start course provisioning (%s)", type(exc).__name__)
+        return _render_course_creation(app, "Failed to provision course repositories. Check the RMS settings.")
+
+    if not app.storage_api.create_course(settings):
+        return _render_course_creation(app, "The course or group is already registered.")
+    if settings.provisioning is not None:
+        return _run_course_provisioning(app, settings.course_name)
+    return redirect(url_for("course.course_page", course_name=settings.course_name))
+
+
+def _run_course_provisioning(app: CustomFlask, course_name: str) -> ResponseReturnValue:
+    try:
+        while (
+            app.storage_api.advance_course_provisioning(
+                course_name, lambda course: provision_course_step(app.rms_api, course)
+            )
+            is not None
+        ):
+            pass
+    except Exception as exc:
+        logger.warning("Course provisioning paused (%s)", type(exc).__name__)
+        return redirect(url_for("instance_admin.resume_course_creation", course_name=course_name, paused="1"))
+    return redirect(url_for("course.course_page", course_name=course_name))
+
+
+def _provision_course_resources(
+    app: CustomFlask,
+    settings: CourseConfig,
+    parent_group_id: int | None,
+    course_slug: str,
+    private_repo_path: str | None,
+    template_language: str | None,
+) -> None:
+    rms = app.rms_api
+    course_group = settings.gitlab_course_group
+    public_repo = settings.gitlab_course_public_repo
+    students_group = settings.gitlab_course_students_group
+    course_group_id = rms.create_course_group(parent_group_id, settings.course_name, course_slug)
+    rms.create_public_repo(course_group, public_repo)
+    rms.create_students_group(students_group, parent_group_id=course_group_id)
+    if private_repo_path is not None:
+        rms.create_private_repo(
+            course_group, private_repo_path, public_repo, students_group, settings.course_name, template_language
+        )
+    rms.configure_course_manytask_token(
+        public_repo,
+        students_group,
+        settings.token,
+        f"{course_group}/{private_repo_path}" if private_repo_path is not None else None,
+    )
 
 
 def _manytask_username_is_claimed(app: CustomFlask, username: str) -> bool:
@@ -111,23 +293,45 @@ def _store_signup_user(
 
 
 def _restore_existing_user_session(app: CustomFlask, stored_user: StoredUser) -> ResponseReturnValue:
-    # The RMS-native username may differ from the authentication login on SourceCraft.
-    try:
-        rms_username = app.rms_api.get_rms_user_by_id(stored_user.rms_id).username
-    except RmsApiException as e:
-        logger.warning(
-            "Failed to resolve RMS user for rms_id=%s (%s); falling back to auth username",
-            stored_user.rms_id,
-            e,
-        )
-        rms_username = session["auth"]["username"]
+    if app.app_config.rms == "sourcecraft":
+        try:
+            rms_user = app.rms_api.get_rms_user_for_auth_login(session["auth"]["username"])
+        except RmsApiException:
+            return _sourcecraft_identity_conflict(app)
+        if rms_user.id != stored_user.rms_id:
+            return _sourcecraft_identity_conflict(app)
+        rms_username = rms_user.username
+    else:
+        try:
+            rms_username = app.rms_api.get_rms_user_by_id(stored_user.rms_id).username
+        except RmsApiException as e:
+            logger.warning("Failed to resolve RMS user for rms_id=%s (%s)", stored_user.rms_id, e)
+            rms_username = session["auth"]["username"]
     session.setdefault("rms", {}).update(
         set_rms_session(ClientProfile(rms_id=stored_user.rms_id, username=rms_username))
     )
     session.setdefault("manytask", {}).update(
         set_manytask_session(user_id=stored_user.user_id, username=stored_user.username)
     )
+    return _after_signup()
+
+
+def _after_signup() -> ResponseReturnValue:
+    course_name = session.pop("sourcecraft_return_course", None)
+    if course_name is not None:
+        return redirect(url_for("course.course_page", course_name=course_name))
     return redirect(url_for("root.index"))
+
+
+def _sourcecraft_identity_conflict(app: CustomFlask) -> ResponseReturnValue:
+    session.pop("rms", None)
+    session.pop("manytask", None)
+    return render_template(
+        app.signup_finish_template,
+        course_favicon=app.favicon,
+        manytask_version=app.manytask_version,
+        error_message="Could not verify the SourceCraft account linked to this Yandex ID. Please contact support.",
+    ), HTTPStatus.CONFLICT
 
 
 @root_bp.get("/healthcheck")
@@ -197,6 +401,8 @@ def login() -> ResponseReturnValue:
     oauth: OAuth = app.oauth
 
     redirect_uri = url_for("root.login_finish", _external=True)
+    if app.app_config.rms == "sourcecraft" and session.get("sourcecraft_choose_account"):
+        return oauth.auth_provider.authorize_redirect(redirect_uri, force_confirm="yes")
     return oauth.auth_provider.authorize_redirect(redirect_uri)
 
 
@@ -207,12 +413,20 @@ def login_finish() -> ResponseReturnValue:
 
     result = handle_oauth_callback(oauth, app)
     if "auth" in session:
+        session.pop("sourcecraft_choose_account", None)
         logger.info("User %s successfully authenticated", session["auth"]["username"])
     return result
 
 
 @root_bp.route("/logout")
 def logout() -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    if app.app_config.rms == "sourcecraft":
+        session["sourcecraft_choose_account"] = True
+        course_name = request.args.get("course_name", "")
+        session.pop("sourcecraft_return_course", None)
+        if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", course_name):
+            session["sourcecraft_return_course"] = course_name
     session.pop("auth", None)
     session.pop("rms", None)
     session.pop("manytask", None)
@@ -378,7 +592,7 @@ def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
 
     if valid_rms_session(session) and valid_manytask_session(session):
         logger.warning("User already has username=%s in session", session["manytask"]["username"])
-        return redirect(url_for("root.index"))
+        return _after_signup()
 
     stored_user_or_none: StoredUser | None = app.storage_api.get_stored_user_by_auth_id(
         auth_id=session["auth"]["user_auth_id"],
@@ -423,8 +637,7 @@ def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
         )
 
     try:
-        # TODO: we still expect that username is same in auth and rms, need to find a way to untangle them (issue #880)
-        rms_user: RmsUser = app.rms_api.get_rms_user_by_username(session["auth"]["username"])
+        rms_user: RmsUser = app.rms_api.get_rms_user_for_auth_login(session["auth"]["username"])
     except RmsApiException as e:
         logger.error(f"Failed to get RMS user: {e}")
         if app.app_config.rms == "sourcecraft":
@@ -464,7 +677,7 @@ def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
     session.setdefault("manytask", {}).update(
         set_manytask_session(user_id=stored_user.user_id, username=stored_user.username)
     )
-    return redirect(url_for("root.index"))
+    return _after_signup()
 
 
 @course_bp.route("/create_project", methods=["GET", "POST"])
@@ -531,6 +744,12 @@ def _redirect_existing_enrollment(app: CustomFlask, course: Course) -> ResponseR
 
 def _create_student_project(app: CustomFlask, course: Course) -> str | None:
     """Run the RMS setup used by both enrollment and repository recovery."""
+    username = session["manytask"]["username"]
+    if (
+        app.app_config.rms == "sourcecraft"
+        and app.storage_api.student_repository_access(course.course_name, username)[1]
+    ):
+        return "Course staff have revoked access to this repository."
     try:
         rms_user = app.rms_api.get_rms_user_by_id(session["rms"]["rms_id"])
         app.rms_api.create_project(
@@ -683,34 +902,16 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             validate_csrf(request.form.get("csrf_token"))
         except ValidationError as e:
             app.logger.error("CSRF validation failed: %s", e)
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message="CSRF Error",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, "CSRF Error")
 
         namespace_id_str = request.form.get("namespace_id", "").strip()
         if not namespace_id_str:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message="Namespace is required",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, "Namespace is required")
 
         try:
             namespace_id = int(namespace_id_str)
         except ValueError:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message="Invalid namespace ID",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, "Invalid namespace ID")
 
         username = session["manytask"]["username"]
         is_instance_admin = check_if_current_user_is_instance_admin(app)
@@ -719,13 +920,7 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             app.storage_api, namespace_id, username, is_instance_admin
         )
         if error is not None:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message=error,
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, error)
 
         course_name = request.form["unique_course_name"].strip()
         gitlab_course_group = request.form["course_group"].strip()
@@ -734,11 +929,15 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
 
         create_private_repo = request.form.get("create_private_repo") == "on"
         private_repo_full_path = request.form.get("private_repo_path", "").strip()
+        existing_private_repo = request.form.get("existing_private_repo", "").strip()
         use_template = request.form.get("use_course_template") == "on"
         template_language = request.form.get("template_language", "").strip()
 
         # Both repository fields contain full paths; the RMS receives the private path relative to the course group.
-        gitlab_course_group_full_path = "/".join(gitlab_course_public_repo.split("/")[:-1])
+        is_sourcecraft = app.app_config.rms == "sourcecraft"
+        gitlab_course_group_full_path = (
+            gitlab_course_group if is_sourcecraft else "/".join(gitlab_course_public_repo.split("/")[:-1])
+        )
         if create_private_repo:
             private_repo_error = _private_repo_form_error(
                 app.app_config.rms,
@@ -749,76 +948,31 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
                 template_language,
             )
             if private_repo_error:
-                return render_template(
-                    app.create_course_template,
-                    generated_token=generate_token_hex(24),
-                    error_message=private_repo_error,
-                    rms=app.app_config.rms,
-                    labels=app.create_course_labels,
-                )
+                return _render_course_creation(app, private_repo_error)
 
         # Compute full path for course group from public repo path
         # e.g., "hse4-namespace/hse4-this-is-hell-3/public-2025-fall" -> "hse4-namespace/hse4-this-is-hell-3"
         private_repo_path = private_repo_full_path.removeprefix(f"{gitlab_course_group_full_path}/")
         conflict = get_course_creation_conflict(app.storage_api, course_name, gitlab_course_group_full_path)
         if conflict is not None:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message=conflict,
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, conflict)
 
-        course_token = request.form["token"]
+        parent_group_id = namespace.gitlab_group_id if namespace else None
+        course_slug = gitlab_course_group.rsplit("/", 1)[-1]
         try:
-            logger.info(
-                "Creating GitLab course group: %s (full path: %s)",
-                sanitize_log_data(gitlab_course_group),
-                sanitize_log_data(gitlab_course_group_full_path),
-            )
-            course_group_id = app.rms_api.create_course_group(
-                parent_group_id=namespace.gitlab_group_id if namespace else None,
-                course_name=course_name,
-                course_slug=gitlab_course_group.split("/")[-1] if "/" in gitlab_course_group else gitlab_course_group,
-            )
-            logger.info("Created course group with id=%s", course_group_id)
-
-            logger.info("Creating public repo: %s", sanitize_log_data(gitlab_course_public_repo))
-            app.rms_api.create_public_repo(gitlab_course_group_full_path, gitlab_course_public_repo)
-            logger.info("Created public repo")
-
-            logger.info("Creating students group: %s", sanitize_log_data(gitlab_course_students_group))
-            app.rms_api.create_students_group(gitlab_course_students_group, parent_group_id=course_group_id)
-            logger.info("Created students group")
-
-            if create_private_repo:
-                app.rms_api.create_private_repo(
-                    gitlab_course_group_full_path,
-                    private_repo_path,
-                    gitlab_course_public_repo,
-                    gitlab_course_students_group,
-                    course_name,
-                    template_language if use_template else None,
-                )
-
-            app.rms_api.configure_course_manytask_token(
+            private_repo = _resolve_private_course_binding(
+                app,
+                existing_private_repo,
+                create_private_repo,
+                course_slug,
                 gitlab_course_public_repo,
                 gitlab_course_students_group,
-                course_token,
-                private_repo_full_path if create_private_repo else None,
+                parent_group_id,
             )
+        except RmsApiException as exc:
+            return _render_course_creation(app, str(exc))
 
-        except Exception as e:
-            logger.error("Failed to create GitLab resources: %s", str(e), exc_info=True)
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message=f"Failed to create GitLab resources: {str(e)}",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
-
+        course_token = request.form["token"]
         settings = CourseConfig(
             course_name=course_name,
             namespace_id=None if namespace_id == 0 else namespace_id,
@@ -829,34 +983,80 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             registration_secret=request.form["registration_secret"],
             token=course_token,
             show_allscores=request.form.get("show_allscores", "off") == "on",
+            private_repo=private_repo,
             links=(
                 {
                     "Private repository": (
                         f"{app.app_config.gitlab_oauth_url}/{gitlab_course_group_full_path}/{private_repo_path}"
                     )
                 }
-                if create_private_repo
+                if create_private_repo and not is_sourcecraft
                 else {}
             ),
         )
 
-        if app.storage_api.create_course(settings):
-            logger.info("Successfully created new course: %s", settings.course_name)
-            return redirect(url_for("course.course_page", course_name=settings.course_name))
-
-        return render_template(
-            app.create_course_template,
-            generated_token=generate_token_hex(24),
-            error_message=f"Course '{settings.course_name}' already exists.",
-            rms=app.app_config.rms,
-            labels=app.create_course_labels,
+        return _finish_course_creation(
+            app,
+            settings,
+            parent_group_id,
+            course_slug,
+            private_repo_path if create_private_repo else None,
+            template_language if use_template else None,
         )
 
+    return _render_course_creation(app)
+
+
+@instance_admin_bp.route("/courses/<course_name>/resume", methods=["GET", "POST"])
+@requires_instance_or_namespace_admin
+def resume_course_creation(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    course = app.storage_api.get_course(course_name)
+    if course is None:
+        abort(HTTPStatus.NOT_FOUND)
+    _, _, error, status = check_course_creation_namespace_permission(
+        app.storage_api,
+        course.namespace_id or 0,
+        session["manytask"]["username"],
+        check_if_current_user_is_instance_admin(app),
+    )
+    if error is not None:
+        return error, status or HTTPStatus.FORBIDDEN
+    if course.provisioning is None:
+        return redirect(url_for("instance_admin.edit_course", course_name=course_name))
+    if request.method == "POST":
+        try:
+            validate_csrf(request.form.get("csrf_token"))
+        except ValidationError:
+            abort(HTTPStatus.BAD_REQUEST)
+        if app.app_config.rms != course.provisioning.provider:
+            return "The current provider does not match the saved course setup.", HTTPStatus.CONFLICT
+        return _run_course_provisioning(app, course_name)
+    return render_template("resume_course_creation.html", course=course, paused=request.args.get("paused") == "1")
+
+
+@instance_admin_bp.route("/courses/<course_name>/setup", methods=["GET", "POST"])
+@requires_course_admin
+def course_setup(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    course = app.storage_api.get_course(course_name)
+    if course is None:
+        abort(HTTPStatus.NOT_FOUND)
+    if course.provisioning is not None:
+        return redirect(url_for("instance_admin.resume_course_creation", course_name=course_name))
+    if request.method == "POST":
+        try:
+            validate_csrf(request.form.get("csrf_token"))
+            step = CourseSetupStep(request.form.get("step", ""))
+        except (ValidationError, ValueError):
+            abort(HTTPStatus.BAD_REQUEST)
+        confirmed = request.form.get("confirmed")
+        if confirmed not in {"yes", "no"}:
+            abort(HTTPStatus.BAD_REQUEST)
+        app.storage_api.set_course_setup_confirmation(course_name, step, confirmed == "yes")
+        return redirect(url_for("instance_admin.course_setup", course_name=course_name))
     return render_template(
-        app.create_course_template,
-        generated_token=generate_token_hex(24),
-        rms=app.app_config.rms,
-        labels=app.create_course_labels,
+        "course_setup.html", course=course, progress=app.storage_api.get_course_setup_progress(course_name)
     )
 
 
@@ -871,6 +1071,9 @@ def edit_course(course_name: str) -> ResponseReturnValue:
     if not course:
         flash("course not found!", category="course_not_found")
         return redirect(url_for("root.index"))
+
+    if course.provisioning is not None:
+        return redirect(url_for("instance_admin.resume_course_creation", course_name=course_name))
 
     if request.method == "POST":
         try:
@@ -892,6 +1095,7 @@ def edit_course(course_name: str) -> ResponseReturnValue:
             status=CourseStatus(request.form["course_status"]),
             task_url_template=course.task_url_template,
             links=course.links,
+            private_repo=course.private_repo,
             deadlines_type=course.deadlines_type,
         )
 
@@ -915,7 +1119,55 @@ def edit_course(course_name: str) -> ResponseReturnValue:
         course=course,
         eligible_course_admins=eligible_course_admins,
         rms=app.app_config.rms,
+        ci_repo_host=(
+            f"{app.app_config.sourcecraft_url.rstrip('/')}/{app.app_config.sourcecraft_org_slug}"
+            if app.app_config.rms == "sourcecraft"
+            else app.app_config.gitlab_oauth_url
+        ),
     )
+
+
+@instance_admin_bp.post("/courses/<course_name>/archive-sourcecraft")
+@requires_course_admin
+def archive_sourcecraft_course(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    if not isinstance(app.rms_api, SourceCraftApi):
+        abort(HTTPStatus.NOT_IMPLEMENTED)
+    try:
+        validate_csrf(request.form.get("csrf_token"))
+    except ValidationError:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid CSRF token")
+    if not app.storage_api.archive_course(course_name):
+        abort(HTTPStatus.CONFLICT, "The course has no completed provisioning to archive")
+    flash("Course archived in Manytask. Repository history remains available.", "success")
+    return redirect(url_for("instance_admin.edit_course", course_name=course_name))
+
+
+@instance_admin_bp.post("/courses/<course_name>/delete-owned-sourcecraft-repository")
+@requires_course_admin
+def delete_owned_sourcecraft_repository(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    rms = app.rms_api
+    if not isinstance(rms, SourceCraftApi):
+        abort(HTTPStatus.NOT_IMPLEMENTED)
+    try:
+        validate_csrf(request.form.get("csrf_token"))
+    except ValidationError:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid CSRF token")
+
+    def remove(course: Course) -> None:
+        repository = course.private_repo
+        if repository is None or request.form.get("confirmation_path") != repository.path:
+            abort(HTTPStatus.BAD_REQUEST, "Type the full private repository path to confirm")
+        rms.delete_owned_course_repository(repository)
+
+    try:
+        if not app.storage_api.delete_archived_course_repository(course_name, remove):
+            abort(HTTPStatus.CONFLICT, "Archive the course and verify its linked private repository first")
+    except RmsApiException as error:
+        abort(HTTPStatus.CONFLICT, str(error))
+    flash("Owned private repository removed.", "success")
+    return redirect(url_for("instance_admin.edit_course", course_name=course_name))
 
 
 @instance_admin_bp.post("/courses/<course_name>/delete")

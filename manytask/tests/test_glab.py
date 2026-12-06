@@ -272,6 +272,22 @@ def test_create_public_already_exist_repo(
     assert mock_gitlab_public_project.save.call_count == int(mr_access != "disabled" or public_jobs)
 
 
+def test_create_public_repo_rejects_redirect_without_mutating_the_project(
+    gitlab: tuple[GitLabApi, MagicMock],
+    mock_gitlab_group: MagicMock,
+) -> None:
+    gitlab_api, mock_gitlab_instance = gitlab
+    renamed = create_mock_gitlab_project(TEST_PROJECT_ID, f"{TEST_GROUP_NAME}/renamed-public")
+    mock_gitlab_instance.groups.get.return_value = mock_gitlab_group
+    mock_gitlab_instance.projects.get.return_value = renamed
+
+    with pytest.raises(RmsApiException, match="redirected the reserved public path"):
+        gitlab_api.create_public_repo(TEST_GROUP_NAME, TEST_GROUP_PUBLIC_NAME)
+
+    renamed.save.assert_not_called()
+    mock_gitlab_instance.projects.create.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -353,7 +369,8 @@ def test_create_private_repo_from_template_selects_language(gitlab, mock_gitlab_
     actions = target.commits.create.call_args.args[0]["actions"]
     paths = {action["file_path"] for action in actions}
     assert f"{language}/.group.yml" in paths
-    assert {path.split("/", 1)[0] for path in paths if "/" in path} == {language}
+    assert ".manytask-release/manifest.py" in paths
+    assert {path.split("/", 1)[0] for path in paths if "/" in path} == {language, ".manytask-release"}
     config = next(action["content"] for action in actions if action["file_path"] == ".manytask.yml")
     settings = yaml.safe_load(config)
     assert settings["settings"]["course_name"] == "example"
@@ -967,3 +984,36 @@ def test_grant_student_access_propagates_membership_lookup_failure(
     student_project.members.create.assert_not_called()
     public_project.members_all.get.assert_not_called()
     public_project.members.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("address", "parent_id", "access", "actual_path", "visibility", "matches"),
+    [
+        ("namespace/course/private", 41, const.AccessLevel.MAINTAINER, "namespace/course/private", "private", True),
+        ("namespace/course/private", 42, const.AccessLevel.OWNER, "namespace/course/private", "private", False),
+        ("namespace/course/private", 41, const.AccessLevel.DEVELOPER, "namespace/course/private", "private", False),
+        ("namespace/course/private", 41, const.AccessLevel.OWNER, "namespace/course/renamed", "private", False),
+        ("namespace/course/private", 41, const.AccessLevel.OWNER, "namespace/course/private", "public", False),
+        ("https://another.example/namespace/course/private", 41, 50, "namespace/course/private", "private", False),
+    ],
+)
+def test_verify_private_course_repository(gitlab, address, parent_id, access, actual_path, visibility, matches) -> None:
+    gitlab, client = gitlab
+    client.groups.get.return_value = MagicMock(full_path="namespace/course", parent_id=41)
+    project = create_mock_gitlab_project(57, actual_path)
+    project.visibility = visibility
+    project.namespace = {"kind": "group"}
+    project.members_all.get.side_effect = None
+    project.members_all.get.return_value = MagicMock(access_level=access)
+    client.projects.get.return_value = project
+    if matches:
+        repo = gitlab.verify_private_course_repository(
+            f"{gitlab.web_base_url}/{address}.git", "namespace/course", parent_id, "1"
+        )
+        assert repo.id == "57"
+        assert repo.path == actual_path
+        assert repo.url == f"{gitlab.web_base_url}/{actual_path}"
+    else:
+        with pytest.raises(RmsApiException):
+            gitlab.verify_private_course_repository(address, "namespace/course", parent_id, "1")
+    client.projects.create.assert_not_called()

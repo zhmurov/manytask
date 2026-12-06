@@ -22,7 +22,7 @@ from sqlalchemy.types import TypeDecorator
 
 from .course import Course as AppCourse
 from .course import CourseConfig as AppCourseConfig
-from .course import CourseStatus, ManytaskDeadlinesType, ProtectedBranchSettings
+from .course import CourseProvisioning, CourseRepository, CourseStatus, ManytaskDeadlinesType, ProtectedBranchSettings
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +191,7 @@ class Namespace(Base):
     name: Mapped[str]
     slug: Mapped[str] = mapped_column(unique=True)
     description: Mapped[Optional[str]]
-    gitlab_group_id: Mapped[int] = mapped_column(unique=True)
+    gitlab_group_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     created_by_id: Mapped[int] = mapped_column(ForeignKey(User.id))
 
     # relationships
@@ -249,6 +249,9 @@ class Course(Base):
     gitlab_course_public_repo: Mapped[str]
     gitlab_course_students_group: Mapped[str]
     gitlab_default_branch: Mapped[str]
+    private_repo: Mapped[Optional[dict[str, str]]] = mapped_column(JSON)
+    provisioning: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON(none_as_null=True))
+    setup_confirmations: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
     # ui parameters
     task_url_template: Mapped[str]
@@ -302,6 +305,8 @@ class Course(Base):
                 task_url_template=self.task_url_template,
                 links=self.links,
                 deadlines_type=self.deadlines_type,
+                private_repo=CourseRepository(**self.private_repo) if self.private_repo else None,
+                provisioning=CourseProvisioning(**self.provisioning) if self.provisioning else None,
                 ci_config_path=self.ci_config_path,
                 protected_branches=[ProtectedBranchSettings(**branch) for branch in self.protected_branches]
                 if self.protected_branches
@@ -318,6 +323,8 @@ class UserOnCourse(Base):
     course_id: Mapped[int] = mapped_column(ForeignKey(Course.id))
     join_date: Mapped[datetime] = mapped_column(server_default=func.now())
     is_course_admin: Mapped[bool] = mapped_column(default=False)
+    rms_repository_id: Mapped[str | None]
+    rms_repository_revoked: Mapped[bool] = mapped_column(server_default="false", default=False)
     comment: Mapped[Optional[str]] = mapped_column(default=None)
     final_grade: Mapped[Optional[int]] = mapped_column(default=None)
     final_grade_override: Mapped[Optional[int]] = mapped_column(default=None)

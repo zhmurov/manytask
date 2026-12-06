@@ -19,6 +19,10 @@
     </div>
     {% endif %}
 
+    {% if rms == 'sourcecraft' %}
+        {% include '_sourcecraft_branch_policy.html' %}
+    {% endif %}
+
     <form method="POST" action="{{ url_for('instance_admin.edit_course', course_name=course.course_name) }}" class="needs-validation" novalidate>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="row">
@@ -158,6 +162,9 @@
         </div>
     </form>
 
+    <a class="btn btn-outline-primary" href="{{ url_for('instance_admin.course_setup', course_name=course.course_name) }}">Course setup checklist</a>
+    {% if ci_repo_host %}{% include "course_ci_settings.html" %}{% endif %}
+
     <div class="action-group mt-4">
         <h4>Course Access</h4>
 
@@ -179,6 +186,30 @@
         <div id="course-access-error" class="alert alert-danger d-none" role="alert"></div>
         <div id="course-access-table"></div>
     </div>
+
+    {% if rms == 'sourcecraft' %}
+    <section class="border rounded p-3 my-4">
+        <h4>Archive course</h4>
+        {% if course.status.value != 'finished' %}
+        <form method="post" action="{{ url_for('instance_admin.archive_sourcecraft_course', course_name=course.course_name) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <p>Finish the course in Manytask and stop accepting new scores. Repositories stay available.</p>
+            <button type="submit" class="btn btn-outline-primary">Archive course</button>
+        </form>
+        {% elif course.private_repo and course.private_repo.provisioning_id %}
+        <form method="post" action="{{ url_for('instance_admin.delete_owned_sourcecraft_repository', course_name=course.course_name) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label for="confirm-private-course-repo" class="form-label">
+                Type <strong>{{ course.private_repo.path }}</strong> to permanently delete the private repository created by Manytask.
+            </label>
+            <input id="confirm-private-course-repo" name="confirmation_path" class="form-control mb-2" required>
+            <button type="submit" class="btn btn-outline-danger">Delete owned private repository</button>
+        </form>
+        {% else %}
+        <p class="mb-0">The course is finished. SourceCraft repositories remain available.</p>
+        {% endif %}
+    </section>
+    {% endif %}
 
     <div class="border border-danger rounded p-3 my-4">
         <h4>Delete Course</h4>

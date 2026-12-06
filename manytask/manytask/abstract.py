@@ -6,7 +6,16 @@ from typing import Any, Callable, Iterable
 from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
-from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
+from .course import (
+    Course,
+    CourseConfig,
+    CourseProvisioning,
+    CourseRepository,
+    CourseSetupProgress,
+    CourseSetupStep,
+    CourseStatus,
+    ProtectedBranchSettings,
+)
 from .submission_contract import (
     ArchiveObject,
     ArchiveState,
@@ -16,6 +25,7 @@ from .submission_contract import (
     RunRegistration,
     ScopedSubmissionReport,
     SubmissionArchive,
+    SubmissionHistoryRow,
     SubmissionReceipt,
 )
 from .verdict import SubmissionVerdict
@@ -237,15 +247,42 @@ class StorageApi(ABC):
     def get_registered_push(self, push_id: int) -> RegisteredPush: ...
 
     @abstractmethod
+    def find_registered_push(self, provider: str, event_id: str) -> RegisteredPush | None: ...
+
+    @abstractmethod
+    def list_submission_provider_runs(self, push_id: int) -> list[str]: ...
+
+    @abstractmethod
     def finish_submission_run(
         self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
     ) -> datetime: ...
+
+    @abstractmethod
+    def list_submission_history(
+        self, course_name: str, username: str, task_name: str, *, before_id: int | None, limit: int
+    ) -> list[SubmissionHistoryRow]: ...
+
+    @abstractmethod
+    def get_task_submission_archive(
+        self, course_name: str, username: str, task_name: str, submission_id: int
+    ) -> SubmissionArchive | None: ...
 
     @abstractmethod
     def create_course(
         self,
         settings_config: CourseConfig,
     ) -> bool: ...
+
+    @abstractmethod
+    def advance_course_provisioning(
+        self, course_name: str, step: Callable[[Course], CourseProvisioning | None]
+    ) -> CourseProvisioning | None: ...
+
+    @abstractmethod
+    def get_course_setup_progress(self, course_name: str) -> CourseSetupProgress: ...
+
+    @abstractmethod
+    def set_course_setup_confirmation(self, course_name: str, step: CourseSetupStep, confirmed: bool) -> None: ...
 
     @abstractmethod
     def edit_course(
@@ -257,6 +294,12 @@ class StorageApi(ABC):
     def delete_course(self, course_name: str) -> bool:
         """Delete an empty course; return False if missing, raise if users are registered."""
         ...
+
+    @abstractmethod
+    def archive_course(self, course_name: str) -> bool: ...
+
+    @abstractmethod
+    def delete_archived_course_repository(self, course_name: str, remove: Callable[[Course], None]) -> bool: ...
 
     @abstractmethod
     def update_course(
@@ -303,6 +346,14 @@ class StorageApi(ABC):
 
     @abstractmethod
     def check_user_on_course(self, course_name: str, username: str) -> bool: ...
+
+    @abstractmethod
+    def student_repository_access(self, course_name: str, username: str) -> tuple[str | None, bool]: ...
+
+    @abstractmethod
+    def set_student_repository_access(
+        self, course_name: str, username: str, repository_id: str, apply_role: Callable[[], None], *, revoked: bool
+    ) -> None: ...
 
     @abstractmethod
     def update_or_create_user(
@@ -479,7 +530,15 @@ class RmsApi(ABC):
         students_group: str,
         course_name: str,
         template_language: str | None = None,
+        *,
+        provisioning_id: str | None = None,
     ) -> None: ...
+
+    @abstractmethod
+    def verify_private_course_repository(
+        self, repository_address: str, course_group: str, parent_group_id: int | None, rms_user_id: str
+    ) -> CourseRepository:
+        """Resolve a private repository and verify the actor can maintain it for this course."""
 
     @abstractmethod
     def create_students_group(
@@ -492,9 +551,18 @@ class RmsApi(ABC):
         """
         ...
 
+    def provisioning_resource_id(self, path: str, *, is_group: bool) -> str | None:
+        raise RmsApiException("This provider does not support resumable course creation")
+
     @abstractmethod
     def configure_course_manytask_token(
-        self, public_repo: str, students_group: str, token: str, private_repo: str | None = None
+        self,
+        public_repo: str,
+        students_group: str,
+        token: str,
+        private_repo: str | None = None,
+        *,
+        resume: bool = False,
     ) -> None: ...
 
     @abstractmethod
@@ -589,6 +657,10 @@ class RmsApi(ABC):
         self,
         username: str,
     ) -> RmsUser: ...
+
+    def get_rms_user_for_auth_login(self, username: str) -> RmsUser:
+        """Resolve identity for login, independently of display or repository naming."""
+        return self.get_rms_user_by_username(username)
 
     @abstractmethod
     def create_course_group(

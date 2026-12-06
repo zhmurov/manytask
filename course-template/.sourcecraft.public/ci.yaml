@@ -1,6 +1,5 @@
 on:
-  push:
-    - workflows: grade
+  repository.push: [grade]
 
 workflows:
   grade:
@@ -15,11 +14,15 @@ workflows:
               - |
                 set -eu
                 apk add --no-cache jq
+                event_id=$(jq -er '.header.id' "$SOURCECRAFT_EVENT_PATH")
                 values=$(jq -cn \
+                  --arg EVENT_ID "$event_id" \
+                  --arg STUDENT_REPO_ID "$SOURCECRAFT_REPO_ID" \
+                  --arg DISPATCHER_RUN_SLUG "$SOURCECRAFT_RUN_ID" \
                   --arg CLONE_URL "$SOURCECRAFT_REPO_URL" \
                   --arg REF_NAME "$SOURCECRAFT_COMMIT_REF_NAME" \
                   --arg COMMIT_SHA "$SOURCECRAFT_COMMIT_SHA" \
-                  --arg BASE_SHA "${SOURCECRAFT_BASE_SHA:-0000000000000000000000000000000000000000}" \
+                  --arg BASE_SHA "$(jq -er '.ref_update.before_sha' "$SOURCECRAFT_EVENT_PATH")" \
                   '$ARGS.named | to_entries | map({name: .key, value: .value})')
                 printf 'WORKFLOW_VALUES=%s\n' "$values" >> "$SOURCECRAFT_ENV"
           - name: grade

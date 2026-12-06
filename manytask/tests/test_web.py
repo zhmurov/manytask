@@ -25,7 +25,14 @@ from manytask.abstract import (
 from manytask.api import bp as api_bp
 from manytask.api import namespace_bp
 from manytask.config import ManytaskGroupConfig, ManytaskTaskConfig
-from manytask.course import CourseStatus, ProtectedBranchSettings
+from manytask.course import (
+    Course,
+    CourseProvisioning,
+    CourseSetupProgress,
+    CourseSetupStep,
+    CourseStatus,
+    ProtectedBranchSettings,
+)
 from manytask.database import CourseNotEmptyError, UserIdentityConflictError
 from manytask.local_config import LocalConfig
 from manytask.mock_auth import MockAuthApi
@@ -89,7 +96,7 @@ def test_create_course_provisions_selected_private_template(app, mock_gitlab_oau
         patch("manytask.web.validate_csrf"),
         patch("manytask.web.check_course_creation_namespace_permission", return_value=(None, None, None, None)),
         patch.object(app.storage_api, "get_course_id_by_name", return_value=None, create=True),
-        patch.object(app.storage_api, "create_course", return_value=True, create=True) as create_course,
+        patch.object(app.storage_api, "create_course", wraps=app.storage_api.create_course) as create_course,
     ):
         set_session(client, build_test_session(include_manytask=True))
         response = client.post(
@@ -128,7 +135,7 @@ def test_create_course_configures_manytask_token(app: Any, mock_gitlab_oauth: An
         patch("manytask.web.validate_csrf"),
         patch("manytask.web.check_course_creation_namespace_permission", return_value=(None, None, None, None)),
         patch.object(app.storage_api, "get_course_id_by_name", return_value=None, create=True),
-        patch.object(app.storage_api, "create_course", return_value=True, create=True) as create_course,
+        patch.object(app.storage_api, "create_course", wraps=app.storage_api.create_course) as create_course,
     ):
         set_session(client, build_test_session(include_manytask=True))
         response = client.post(
@@ -194,6 +201,9 @@ def app(mock_storage_api):
 @pytest.fixture
 def mock_storage_api(mock_course):  # noqa: C901
     class MockStorageApi(MockStorageApiBase):
+        def student_repository_access(self, course_name: str, username: str) -> tuple[str | None, bool]:
+            return None, False
+
         @staticmethod
         def get_all_courses_names_with_statuses():
             return [("test_course_names", CourseStatus.CREATED)]
@@ -241,9 +251,23 @@ def mock_storage_api(mock_course):  # noqa: C901
         def get_groups(*_args, **_kwargs):
             return []
 
-        @staticmethod
-        def get_course(_name):
-            return mock_course
+        def __init__(self) -> None:
+            super().__init__()
+            self.created_courses: dict[str, Course] = {}
+
+        def get_course(self, name):
+            return self.created_courses.get(name, mock_course)
+
+        def create_course(self, settings) -> bool:
+            self.created_courses[settings.course_name] = Course(settings)
+            return True
+
+        def advance_course_provisioning(self, course_name, step):
+            course = self.created_courses.get(course_name)
+            if course is None or course.provisioning is None:
+                return None
+            course.provisioning = step(course)
+            return course.provisioning
 
         @staticmethod
         def find_task(_course_name, task_name):
@@ -1671,3 +1695,144 @@ def test_sourcecraft_pending_invitation_still_shows_course_instructions(app, moc
     assert response.status_code == HTTPStatus.OK
     assert b"SourceCraft" in response.data
     assert b"invitation" in response.data
+
+
+def test_revoked_sourcecraft_student_cannot_open_course(app, mock_gitlab_oauth) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    app.app_config.rms = "sourcecraft"
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "student_repository_access", return_value=("repo-id", True)),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        assert client.get(f"/{TEST_COURSE_NAME}/").status_code == HTTPStatus.FORBIDDEN
+
+
+def test_sourcecraft_restore_rejects_conflicting_provider_id(app, mock_gitlab_oauth) -> None:
+    from manytask.abstract import RmsUser
+
+    CSRFProtect(app)
+
+    app.app_config.rms = "sourcecraft"
+    app.oauth = mock_gitlab_oauth
+    with (
+        app.test_client() as client,
+        patch.object(
+            app.rms_api, "get_rms_user_for_auth_login", return_value=RmsUser("restored-other-id", "ps5-1", "Test")
+        ),
+    ):
+        set_session(client, build_test_session(include_rms=False, include_manytask=False))
+        response = client.get("/signup_finish")
+        assert response.status_code == HTTPStatus.CONFLICT
+        with client.session_transaction() as sess:
+            assert "rms" not in sess
+            assert "manytask" not in sess
+
+
+def test_sourcecraft_logout_requests_account_selection_and_restores_course(app, mock_gitlab_oauth) -> None:
+    from manytask.abstract import AuthenticatedUser, RmsUser
+
+    app.app_config.rms = "sourcecraft"
+    app.oauth = mock_gitlab_oauth
+    with (
+        app.test_client() as client,
+        patch.object(app.oauth.auth_provider, "authorize_redirect", return_value="redirect") as authorize,
+        patch.object(app.auth_api, "get_authenticated_user", return_value=AuthenticatedUser(TEST_USER_ID, "another")),
+        patch.object(
+            app.rms_api, "get_rms_user_for_auth_login", return_value=RmsUser(TEST_RMS_ID, "another-slug", "Test")
+        ),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        assert client.get("/logout?course_name=python-course").status_code == HTTPStatus.FOUND
+        client.get("/login")
+        assert authorize.call_args.kwargs == {"force_confirm": "yes"}
+        assert client.get("/login_finish?code=fake").status_code == HTTPStatus.FOUND
+        assert client.get("/signup_finish").location == "/python-course/"
+        with client.session_transaction() as sess:
+            assert sess["auth"]["username"] == "another"
+            assert "sourcecraft_choose_account" not in sess
+            assert "sourcecraft_return_course" not in sess
+
+
+def test_course_ci_settings_show_course_values_and_secret_locations(app, mock_gitlab_oauth) -> None:
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    course.token = "sample-secret-course-token"
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    content = settings.get_text()
+    assert course.gitlab_course_public_repo in content
+    assert course.gitlab_course_students_group in content
+    assert f"/api/{TEST_COURSE_NAME}/update_config" in content
+    assert f"/api/{TEST_COURSE_NAME}/report" in content
+    assert "MANYTASK_TOKEN" in content
+    assert course.token not in content
+    assert settings.find("dt", string="Runner") is None
+    registry = settings.find("dt", string="Container registry").find_next_sibling("dd")
+    registry_terms = {code.get_text() for code in registry.find_all("code")}
+    assert {"$CI_REGISTRY_IMAGE", "<gitlab-host>:5050", course.gitlab_course_group} <= registry_terms
+    assert {"read_registry", "write_registry", "DOCKER_AUTH_CONFIG"} <= registry_terms
+    assert {"REGISTRY", "REGISTRY_USERNAME", "REGISTRY_PASSWORD", "TESTENV_IMAGE"} <= registry_terms
+
+
+def test_course_ci_settings_include_sourcecraft_organization(app, mock_gitlab_oauth) -> None:
+    app.app_config.rms = "sourcecraft"
+    app.app_config.sourcecraft_url = "https://sourcecraft.example"
+    app.app_config.sourcecraft_org_slug = "teaching-org"
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    assert f"https://sourcecraft.example/teaching-org/{course.gitlab_course_public_repo}" in settings.get_text()
+
+
+def test_course_setup_distinguishes_teacher_confirmation_and_observed_tasks(app, mock_gitlab_oauth) -> None:
+    app.oauth = mock_gitlab_oauth
+    app.storage_api.stored_user.instance_admin = True
+    app.storage_api.course_admin = True
+    CSRFProtect(app)
+    app.config["WTF_CSRF_ENABLED"] = False
+    progress = CourseSetupProgress(frozenset({CourseSetupStep.RUNNER}), True, False)
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "get_course_setup_progress", return_value=progress, create=True),
+        patch.object(app.storage_api, "set_course_setup_confirmation", create=True) as confirm,
+        patch("manytask.web.validate_csrf"),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        route = f"/instance_admin/courses/{TEST_COURSE_NAME}/setup"
+        response = client.get(route)
+        assert response.status_code == HTTPStatus.OK
+        assert b"Confirmed by a teacher" in response.data
+        assert b"Automatically verified: Manytask has tasks" in response.data
+        response = client.post(route, data={"step": "first_submission", "confirmed": "yes"})
+        assert response.status_code == HTTPStatus.FOUND
+        confirm.assert_called_once_with(TEST_COURSE_NAME, CourseSetupStep.FIRST_SUBMISSION, True)
+        assert (
+            client.post(route, data={"step": "configuration", "confirmed": "yes"}).status_code == HTTPStatus.BAD_REQUEST
+        )
+
+
+def test_sourcecraft_resume_uses_the_saved_provider(app, mock_gitlab_oauth) -> None:
+    app.oauth = mock_gitlab_oauth
+    app.storage_api.stored_user.instance_admin = True
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    course.provisioning = CourseProvisioning(None, TEST_COURSE_NAME, None, None, "operation", provider="sourcecraft")
+    app.storage_api.created_courses[TEST_COURSE_NAME] = course
+    CSRFProtect(app)
+    app.config["WTF_CSRF_ENABLED"] = False
+    with (
+        app.test_client() as client,
+        patch("manytask.web.validate_csrf"),
+        patch("manytask.web.provision_course_step", return_value=None) as provision,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        route = f"/instance_admin/courses/{TEST_COURSE_NAME}/resume"
+        assert client.post(route).status_code == HTTPStatus.CONFLICT
+        provision.assert_not_called()
+
+        app.app_config.rms = "sourcecraft"
+        assert client.post(route).location == f"/{TEST_COURSE_NAME}/"
+        provision.assert_called_once_with(app.rms_api, course)
+        assert course.provisioning is None

@@ -2,7 +2,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
 from .abstract import RmsApi, RmsApiException, RmsUser
-from .course import ProtectedBranchSettings
+from .course import CourseRepository, ProtectedBranchSettings
 
 
 @dataclass
@@ -12,6 +12,7 @@ class MockRmsProject:
     visibility: str = "private"
     members: List[str] = field(default_factory=list)  # List of user IDs
     ci_variables: Dict[str, str] = field(default_factory=dict)
+    provisioning_id: str | None = None
 
 
 @dataclass
@@ -84,9 +85,13 @@ class MockRmsApi(RmsApi):
         students_group: str,
         course_name: str,
         template_language: str | None = None,
+        *,
+        provisioning_id: str | None = None,
     ) -> None:
         full_path = f"{course_group}/{repo_path}"
         if full_path in self.projects:
+            if provisioning_id is not None and self.projects[full_path].provisioning_id == provisioning_id:
+                return
             raise RmsApiException(f"Private repository {full_path} already exists")
         if template_language is not None and template_language not in {"python", "cpp", "bash", "go", "rust"}:
             raise ValueError(f"Unsupported course template language: {template_language}")
@@ -96,9 +101,23 @@ class MockRmsApi(RmsApi):
             parent_group = f"{parent_group}/{segment}"
             self.groups.setdefault(parent_group, MockRmsGroup(name=segment))
         self.groups.setdefault(parent_group, MockRmsGroup(name=parent_group))
-        project = MockRmsProject(name=segments[-1], group=parent_group)
+        project = MockRmsProject(name=segments[-1], group=parent_group, provisioning_id=provisioning_id)
         self.projects[full_path] = project
         self.groups[parent_group].projects[segments[-1]] = project
+
+    def verify_private_course_repository(
+        self, repository_address: str, course_group: str, parent_group_id: int | None, rms_user_id: str
+    ) -> CourseRepository:
+        path = repository_address.removeprefix(f"{self.base_url.rstrip('/')}/").rstrip("/").removesuffix(".git")
+        project = self.projects.get(path)
+        if (
+            project is None
+            or project.visibility != "private"
+            or not path.startswith(f"{course_group}/")
+            or rms_user_id not in project.members
+        ):
+            raise RmsApiException("The private repository or your membership could not be verified")
+        return CourseRepository(id=path, path=path, url=f"{self.base_url.rstrip('/')}/{path}")
 
     def create_students_group(
         self,
@@ -109,8 +128,19 @@ class MockRmsApi(RmsApi):
             self.groups[course_students_group] = MockRmsGroup(name=course_students_group)
         return self.groups[course_students_group]
 
+    def provisioning_resource_id(self, path: str, *, is_group: bool) -> str | None:
+        if is_group:
+            return str(self.namespace_groups.get(path, path)) if path in self.groups else None
+        return path if path in self.projects else None
+
     def configure_course_manytask_token(
-        self, public_repo: str, students_group: str, token: str, private_repo: str | None = None
+        self,
+        public_repo: str,
+        students_group: str,
+        token: str,
+        private_repo: str | None = None,
+        *,
+        resume: bool = False,
     ) -> None:
         if private_repo is not None:
             self.projects[private_repo].ci_variables["MANYTASK_TOKEN"] = token

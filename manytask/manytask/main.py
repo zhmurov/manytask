@@ -101,7 +101,10 @@ class CustomFlask(Flask):
         self.storage_api.update_course(course_name, manytask_config)
 
         if self.storage_api.rms_settings_reconcile_needed(course_name):
-            schedule_rms_settings_reconcile(self.storage_api, self.rms_api, course_name)
+            if isinstance(self.rms_api, sourcecraft.SourceCraftApi):
+                self.storage_api.clear_rms_settings_pending(course_name)
+            else:
+                schedule_rms_settings_reconcile(self.storage_api, self.rms_api, course_name)
 
 
 def _load_common_example_course_yaml() -> dict[str, Any]:

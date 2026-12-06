@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -58,6 +58,47 @@ def resolve_effective_protected_branches(
     ]
 
 
+class CourseSetupStep(StrEnum):
+    REPOSITORIES = "repositories"
+    RUNNER = "runner"
+    IMAGE = "image"
+    REFERENCE = "reference"
+    FIRST_SUBMISSION = "first_submission"
+
+
+@dataclass(frozen=True)
+class CourseSetupProgress:
+    confirmed: frozenset[CourseSetupStep]
+    configuration_has_tasks: bool
+    has_recorded_score: bool
+
+
+@dataclass(frozen=True)
+class CourseRepository:
+    id: str
+    path: str
+    url: str
+    provisioning_id: str | None = None
+
+
+@dataclass(frozen=True)
+class CourseProvisioning:
+    parent_group_id: int | None
+    course_slug: str
+    private_repo_path: str | None
+    template_language: str | None
+    operation_id: str
+    resources: dict[str, str] = field(default_factory=dict)
+    provider: str = "gitlab"
+
+    @property
+    def next_step(self) -> str:
+        stages = ["course group", "public repository", "students group"]
+        if self.private_repo_path is not None:
+            stages.append("private repository")
+        return next((stage for stage in stages if stage not in self.resources), "CI variables")
+
+
 @dataclass
 class CourseConfig:
     """Configuration for Course settings."""
@@ -82,6 +123,8 @@ class CourseConfig:
 
     ci_config_path: Optional[str] = None
     protected_branches: Optional[list[ProtectedBranchSettings]] = None
+    private_repo: CourseRepository | None = None
+    provisioning: CourseProvisioning | None = None
 
 
 class Course:
@@ -111,6 +154,8 @@ class Course:
 
         self.task_url_template = config.task_url_template
         self.links = config.links
+        self.private_repo = config.private_repo
+        self.provisioning = config.provisioning
 
         self.__ci_config_path = config.ci_config_path
         self.__protected_branches = config.protected_branches

@@ -42,7 +42,7 @@
         </li>
         <li>
             <a class="dropdown-item d-flex align-items-center py-2 text-danger"
-               href="{{ url_for('root.logout') }}">
+               href="{{ url_for('root.logout', course_name=(request.view_args or {}).get('course_name')) }}">
                 <i class="fas fa-sign-out-alt me-2"></i>
                 Sign out
             </a>

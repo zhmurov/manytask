@@ -259,6 +259,12 @@ def requires_course_access(f: Callable[..., Any]) -> Callable[..., Any]:
             logger.info("User %s is not enrolled in course %s", username, course.course_name)
             abort(redirect(url_for("course.create_project", course_name=course.course_name)))
 
+        if (
+            app.app_config.rms == "sourcecraft"
+            and app.storage_api.student_repository_access(course.course_name, username)[1]
+        ):
+            abort(HTTPStatus.FORBIDDEN, "Course staff have revoked your repository access")
+
         if not app.rms_api.check_project_exists(
             project_name=session["rms"]["username"], project_group=course.gitlab_course_students_group
         ):

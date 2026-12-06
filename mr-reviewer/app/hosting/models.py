@@ -25,8 +25,8 @@ PipelineState = Literal[
 
 @dataclass(frozen=True, slots=True)
 class MergeRequest:
-    project_id: int
-    mr_iid: int
+    project_id: int | str
+    mr_iid: int | str
     sha: str
     web_url: str
     source_branch: str
@@ -35,14 +35,16 @@ class MergeRequest:
     labels: tuple[str, ...]
     title: str
     project_path_with_namespace: str
+    author_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Comment:
-    id: int
+    id: int | str
     author_username: str
     body: str
     created_at: datetime
+    author_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

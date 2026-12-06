@@ -128,7 +128,7 @@
 
     {% block signout %}
         {% if session.get('gitlab') %}
-            <a href="{{ url_for('root.logout') }}" class="mt-signout-btn btn btn-outline-secondary btn-sm">
+            <a href="{{ url_for('root.logout', course_name=(request.view_args or {}).get('course_name')) }}" class="mt-signout-btn btn btn-outline-secondary btn-sm">
                 <i class="fas fa-sign-out-alt me-1"></i> Sign out
             </a>
         {% endif %}

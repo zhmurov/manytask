@@ -72,18 +72,27 @@
                     <label for="default_branch" class="form-label">{{ labels.default_branch_label }}</label>
                     <input type="text" class="form-control" id="default_branch" name="default_branch" value="main" required>
                 </div>
-                {% if rms == 'gitlab' %}
+                {% if rms == 'sourcecraft' %}
+                    {% include '_sourcecraft_branch_policy.html' %}
+                {% endif %}
+                {% if rms in ('gitlab', 'sourcecraft') %}
+                <div class="mb-3" id="existing-private-repo-options">
+                    <label for="existing_private_repo" class="form-label">Existing private repository</label>
+                    <input type="text" class="form-control" id="existing_private_repo" name="existing_private_repo">
+                    <div class="form-text">Optional. Enter a repository URL or path. Maintainer access is required.</div>
+                </div>
                 <div class="mb-3 form-check">
                     <input type="checkbox" class="form-check-input" id="create_private_repo" name="create_private_repo">
                     <label class="form-check-label" for="create_private_repo">Create private repository</label>
                 </div>
                 <div id="private-repo-options" hidden>
                     <div class="mb-3">
-                        <label for="private_repo_path" class="form-label">GitLab Private Repo</label>
+                        <label for="private_repo_path" class="form-label">Private repository path</label>
                         <input type="text" class="form-control" id="private_repo_path" name="private_repo_path"
-                               pattern="[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)+">
-                        <div class="form-text">Private visibility. The path must be in the same course group as the public repository.</div>
+                               pattern="{{ '[a-z0-9]+(-[a-z0-9]+)*' if rms == 'sourcecraft' else '[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)+' }}">
+                        <div class="form-text">Private visibility. Use the same course prefix on SourceCraft or course group on GitLab.</div>
                     </div>
+                    {% if rms == 'gitlab' %}
                     <div class="mb-3 form-check">
                         <input type="checkbox" class="form-check-input" id="use_course_template" name="use_course_template">
                         <label class="form-check-label" for="use_course_template">Create from course template</label>
@@ -99,6 +108,7 @@
                             <option value="rust">Rust</option>
                         </select>
                     </div>
+                    {% endif %}
                 </div>
                 {% endif %}
             </div>
@@ -136,10 +146,13 @@ document.addEventListener('DOMContentLoaded', function () {
     const namespaceSelect = document.getElementById('namespace_id');
     const namespaceError = document.getElementById('namespace-error');
     const form = document.querySelector('.needs-validation');
+    const isSourceCraft = {{ 'true' if rms == 'sourcecraft' else 'false' }};
     let updatePrivateRepoOptions = () => {};
     const privateRepoCheckbox = document.getElementById('create_private_repo');
     if (privateRepoCheckbox) {
         const options = document.getElementById('private-repo-options');
+        const existingRepo = document.getElementById('existing_private_repo');
+        const existingRepoOptions = document.getElementById('existing-private-repo-options');
         const path = document.getElementById('private_repo_path');
         const fromTemplate = document.getElementById('use_course_template');
         const languageOptions = document.getElementById('template-language-options');
@@ -150,25 +163,32 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         updatePrivateRepoOptions = function () {
             options.hidden = !privateRepoCheckbox.checked;
+            existingRepoOptions.hidden = privateRepoCheckbox.checked;
+            existingRepo.disabled = privateRepoCheckbox.checked;
             path.required = privateRepoCheckbox.checked;
-            languageOptions.hidden = !privateRepoCheckbox.checked || !fromTemplate.checked;
-            language.required = privateRepoCheckbox.checked && fromTemplate.checked;
+            if (fromTemplate) {
+                languageOptions.hidden = !privateRepoCheckbox.checked || !fromTemplate.checked;
+                language.required = privateRepoCheckbox.checked && fromTemplate.checked;
+            }
             const publicPath = publicRepoField.value;
             const publicName = publicPath.substring(publicPath.lastIndexOf('/') + 1);
-            const groupPath = publicPath.substring(0, publicPath.lastIndexOf('/'));
-            if (!privateRepoPathChanged) {
+            const groupPath = isSourceCraft ? gitlabGroupField.value.trim() : publicPath.substring(0, publicPath.lastIndexOf('/'));
+            if (!privateRepoPathChanged && isSourceCraft) {
+                path.value = publicPath.includes('-public-') ? publicPath.replace('-public-', '-private-') : (groupPath ? `${groupPath}-private` : '');
+            } else if (!privateRepoPathChanged) {
                 const privateName = /^public($|[-_.])/.test(publicName)
                     ? `private${publicName.substring('public'.length)}`
                     : (publicName ? `${publicName}-private` : 'private');
                 path.value = groupPath ? `${groupPath}/${privateName}` : '';
             }
-            const validPath = path.value.startsWith(`${groupPath}/`) && path.value !== publicPath;
+            const separator = isSourceCraft ? '-' : '/';
+            const validPath = path.value.startsWith(`${groupPath}${separator}`) && path.value !== publicPath;
             path.setCustomValidity(privateRepoCheckbox.checked && !validPath
                 ? 'Choose a private repository path in the same course group as the public repository.'
                 : '');
         };
         [privateRepoCheckbox, fromTemplate, path, publicRepoField, gitlabGroupField, namespaceSelect]
-            .forEach(field => field.addEventListener('input', updatePrivateRepoOptions));
+            .filter(Boolean).forEach(field => field.addEventListener('input', updatePrivateRepoOptions));
         updatePrivateRepoOptions();
     }
     
@@ -178,7 +198,6 @@ document.addEventListener('DOMContentLoaded', function () {
     let namespacesData = [];
     
     // Determine RMS type from template
-    const isSourceCraft = {{ 'true' if rms == 'sourcecraft' else 'false' }};
 
     function validatePrefix(field, feedbackId) {
         const groupName = gitlabGroupField.value;

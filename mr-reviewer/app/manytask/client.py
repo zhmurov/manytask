@@ -82,6 +82,7 @@ class ManytaskClient:
         token: str,
         username: str,
         task: str,
+        rms_id: str | None = None,
         score: int,
         allow_reduction: bool = True,
         check_deadline: bool = False,
@@ -99,6 +100,7 @@ class ManytaskClient:
             score,
             allow_reduction,
             check_deadline,
+            rms_id,
         )
 
     async def _report_score_once(
@@ -110,10 +112,11 @@ class ManytaskClient:
         score: int,
         allow_reduction: bool,
         check_deadline: bool,
+        rms_id: str | None,
     ) -> int:
         logger.info("Reporting score course={} user={} task={} score={}", course_name, username, task, score)
         form = {
-            "username": username,
+            **({"user_id": rms_id} if rms_id else {"username": username}),
             "task": task,
             "score": str(score),
             "allow_reduction": "True" if allow_reduction else "False",
@@ -138,14 +141,14 @@ class ManytaskClient:
         self._record_error("report")
         raise ManytaskUnavailable(f"manytask /report returned {response.status_code}: {response.text[:200]}")
 
-    async def is_admin(self, course_name: str, *, token: str, rms_username: str) -> bool:
-        return await self._retrying(self._is_admin_once, course_name, token, rms_username)
+    async def is_admin(self, course_name: str, *, token: str, rms_username: str, rms_id: str | None = None) -> bool:
+        return await self._retrying(self._is_admin_once, course_name, token, rms_username, rms_id)
 
-    async def _is_admin_once(self, course_name: str, token: str, rms_username: str) -> bool:
+    async def _is_admin_once(self, course_name: str, token: str, rms_username: str, rms_id: str | None) -> bool:
         try:
             response = await self._client.get(
                 f"/api/{course_name}/is_admin",
-                params={"rms_username": rms_username},
+                params={"rms_id": rms_id} if rms_id else {"rms_username": rms_username},
                 headers={"Authorization": f"Bearer {token}"},
             )
         except (httpx.TimeoutException, httpx.TransportError) as err:

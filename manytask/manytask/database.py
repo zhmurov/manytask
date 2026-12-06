@@ -11,14 +11,22 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UniqueViolation
 from pydantic import AnyUrl
-from sqlalchemy import Row, Select, and_, create_engine, or_, select
+from sqlalchemy import Row, Select, and_, create_engine, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
-from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
-from sqlalchemy.sql.functions import coalesce, func
+from sqlalchemy.orm import Session, defer, joinedload, selectinload, sessionmaker
+from sqlalchemy.sql.functions import coalesce
 
 from . import models
-from .abstract import CourseAccessUser, StorageApi, StoredUser, StudentCourseScores, SubmissionReport, TaskScore
+from .abstract import (
+    CourseAccessUser,
+    RmsApiException,
+    StorageApi,
+    StoredUser,
+    StudentCourseScores,
+    SubmissionReport,
+    TaskScore,
+)
 from .config import (
     ManytaskConfig,
     ManytaskDeadlinesConfig,
@@ -29,6 +37,9 @@ from .config import (
 from .course import Course as AppCourse
 from .course import CourseConfig as AppCourseConfig
 from .course import (
+    CourseProvisioning,
+    CourseSetupProgress,
+    CourseSetupStep,
     CourseStatus,
     ProtectedBranchSettings,
     resolve_effective_ci_config_path,
@@ -57,6 +68,7 @@ from .submission_contract import (
     ScopedSubmissionReport,
     SubmissionArchive,
     SubmissionConflict,
+    SubmissionHistoryRow,
     SubmissionReceipt,
     SubmissionScopeError,
 )
@@ -728,25 +740,51 @@ class DataBaseApi(StorageApi):
                 raise SubmissionConflict("Provider run key already identifies a different run")
             return run.id
 
+    @staticmethod
+    def _registered_push_query() -> Select[tuple[models.SubmissionPush, str, str]]:
+        return (
+            select(models.SubmissionPush, models.Course.name, models.User.rms_id)
+            .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
+            .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+            .join(models.User, models.UserOnCourse.user_id == models.User.id)
+        )
+
+    @staticmethod
+    def _registered_push(push: models.SubmissionPush, course_name: str, rms_user_id: str) -> RegisteredPush:
+        return RegisteredPush(
+            push.id,
+            push.provider,
+            push.event_id,
+            push.repository_id,
+            push.revision_sha,
+            push.before_sha,
+            course_name,
+            rms_user_id,
+        )
+
     def get_registered_push(self, push_id: int) -> RegisteredPush:
         with self._session_create() as session:
-            push, course_name, rms_user_id = session.execute(
-                select(models.SubmissionPush, models.Course.name, models.User.rms_id)
-                .join(models.UserOnCourse, models.SubmissionPush.user_on_course_id == models.UserOnCourse.id)
-                .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
-                .join(models.User, models.UserOnCourse.user_id == models.User.id)
-                .where(models.SubmissionPush.id == push_id)
-            ).one()
-            return RegisteredPush(
-                push.id,
-                push.provider,
-                push.event_id,
-                push.repository_id,
-                push.revision_sha,
-                push.before_sha,
-                course_name,
-                rms_user_id,
+            row = session.execute(self._registered_push_query().where(models.SubmissionPush.id == push_id)).one()
+            return self._registered_push(*row)
+
+    def find_registered_push(self, provider: str, event_id: str) -> RegisteredPush | None:
+        with self._session_create() as session:
+            row = session.execute(
+                self._registered_push_query().where(
+                    models.SubmissionPush.provider == provider,
+                    models.SubmissionPush.event_id == event_id,
+                )
+            ).one_or_none()
+            return self._registered_push(*row) if row is not None else None
+
+    def list_submission_provider_runs(self, push_id: int) -> list[str]:
+        with self._session_create() as session:
+            query = (
+                select(models.SubmissionRun.provider_run_id)
+                .where(models.SubmissionRun.push_id == push_id)
+                .order_by(models.SubmissionRun.id)
             )
+            return list(session.scalars(query))
 
     def finish_submission_run(
         self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
@@ -869,6 +907,64 @@ class DataBaseApi(StorageApi):
                 session.rollback()
                 raise
 
+    @staticmethod
+    def _submission_history_query(
+        course_name: str,
+        username: str,
+        task_name: str,
+    ) -> Select[tuple[models.Submission, models.SubmissionRun, models.SubmissionPush]]:
+        return (
+            select(models.Submission, models.SubmissionRun, models.SubmissionPush)
+            .join(models.UserOnCourse, models.Submission.user_on_course_id == models.UserOnCourse.id)
+            .join(models.Course, models.UserOnCourse.course_id == models.Course.id)
+            .join(models.User, models.UserOnCourse.user_id == models.User.id)
+            .join(models.Task, models.Submission.task_id == models.Task.id)
+            .outerjoin(models.SubmissionRun, models.Submission.run_id == models.SubmissionRun.id)
+            .outerjoin(
+                models.SubmissionPush,
+                and_(
+                    models.SubmissionRun.push_id == models.SubmissionPush.id,
+                    models.SubmissionPush.user_on_course_id == models.Submission.user_on_course_id,
+                ),
+            )
+            .where(models.Course.name == course_name, models.User.username == username, models.Task.name == task_name)
+        )
+
+    def list_submission_history(
+        self, course_name: str, username: str, task_name: str, *, before_id: int | None, limit: int
+    ) -> list[SubmissionHistoryRow]:
+        query = self._submission_history_query(course_name, username, task_name)
+        query = query.options(defer(models.SubmissionPush.archive_manifest))
+        if before_id is not None:
+            query = query.where(models.Submission.id < before_id)
+        query = query.order_by(models.Submission.id.desc()).limit(limit)
+        with self._session_create() as session:
+            return [
+                SubmissionHistoryRow(
+                    submission.id,
+                    SubmissionVerdict(submission.verdict),
+                    submission.submit_time,
+                    submission.received_at,
+                    submission.score,
+                    submission.applied_score,
+                    push.revision_sha if push else None,
+                    run.run_url if run else None,
+                    ArchiveState(push.archive_state) if push else None,
+                    failure_stage=getattr(run, "failure_stage", None),
+                    outcome=getattr(run, "outcome", None),
+                    completed_at=getattr(run, "completed_at", None),
+                )
+                for submission, run, push in session.execute(query)
+            ]
+
+    def get_task_submission_archive(
+        self, course_name: str, username: str, task_name: str, submission_id: int
+    ) -> SubmissionArchive | None:
+        query = self._submission_history_query(course_name, username, task_name)
+        with self._session_create() as session:
+            found = session.execute(query.where(models.Submission.id == submission_id)).one_or_none()
+            return self._submission_archive(found[2]) if found and found[2] else None
+
     def get_course(
         self,
         course_name: str,
@@ -898,31 +994,101 @@ class DataBaseApi(StorageApi):
         logger.info("Attempting to create course with name '%s'", settings_config.course_name)
 
         with self._session_create() as session:
+            if settings_config.provisioning is not None:
+                # Reserve the group path before any provider write. Other web requests for this
+                # group wait for the reservation to commit and can then find the pending course.
+                group = settings_config.gitlab_course_group
+                session.execute(select(func.pg_advisory_xact_lock(func.hashtext(group))))
+                if session.scalar(select(models.Course.id).where(models.Course.gitlab_course_group == group)):
+                    return False
+            course = models.Course(
+                name=settings_config.course_name,
+                namespace_id=settings_config.namespace_id,
+                registration_secret=settings_config.registration_secret,
+                token=settings_config.token,
+                show_allscores=settings_config.show_allscores,
+                status=settings_config.status,
+                gitlab_course_group=settings_config.gitlab_course_group,
+                gitlab_course_public_repo=settings_config.gitlab_course_public_repo,
+                gitlab_course_students_group=settings_config.gitlab_course_students_group,
+                gitlab_default_branch=settings_config.gitlab_default_branch,
+                task_url_template=settings_config.task_url_template,
+                links=settings_config.links,
+                private_repo=asdict(settings_config.private_repo) if settings_config.private_repo else None,
+                provisioning=asdict(settings_config.provisioning) if settings_config.provisioning else None,
+                deadlines_type=settings_config.deadlines_type,
+            )
+            session.add(course)
             try:
-                self._get(session, models.Course, name=settings_config.course_name)
-                logger.info("Course '%s' already exists", settings_config.course_name)
+                session.commit()
+            except IntegrityError as exc:
+                if isinstance(exc.orig, UniqueViolation):
+                    return False
+                raise
+            logger.info("Successfully created course '%s'", settings_config.course_name)
+            return True
+
+    def advance_course_provisioning(
+        self, course_name: str, step: Callable[[AppCourse], CourseProvisioning | None]
+    ) -> CourseProvisioning | None:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None or course.provisioning is None:
+                return None
+            app_course = course.to_app_course()
+            progress = step(app_course)
+            if app_course.private_repo is not None:
+                course.private_repo = asdict(app_course.private_repo)
+            course.provisioning = asdict(progress) if progress is not None else None
+            session.commit()
+            return progress
+
+    def archive_course(self, course_name: str) -> bool:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None or course.provisioning is not None:
                 return False
-            except NoResultFound:
-                logger.debug("Creating new course '%s'", settings_config.course_name)
-                self._create(
-                    session,
-                    models.Course,
-                    name=settings_config.course_name,
-                    namespace_id=settings_config.namespace_id,
-                    registration_secret=settings_config.registration_secret,
-                    token=settings_config.token,
-                    show_allscores=settings_config.show_allscores,
-                    status=settings_config.status,
-                    gitlab_course_group=settings_config.gitlab_course_group,
-                    gitlab_course_public_repo=settings_config.gitlab_course_public_repo,
-                    gitlab_course_students_group=settings_config.gitlab_course_students_group,
-                    gitlab_default_branch=settings_config.gitlab_default_branch,
-                    task_url_template=settings_config.task_url_template,
-                    links=settings_config.links,
-                    deadlines_type=settings_config.deadlines_type,
-                )
-                logger.info("Successfully created course '%s'", settings_config.course_name)
-                return True
+            course.status = CourseStatus.FINISHED
+            session.commit()
+            return True
+
+    def delete_archived_course_repository(self, course_name: str, remove: Callable[[AppCourse], None]) -> bool:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None or course.status is not CourseStatus.FINISHED or not course.private_repo:
+                return False
+            remove(course.to_app_course())
+            course.private_repo = None
+            session.commit()
+            return True
+
+    def get_course_setup_progress(self, course_name: str) -> CourseSetupProgress:
+        with self._session_create() as session:
+            course = self._get(session, models.Course, name=course_name)
+            has_tasks = session.scalar(
+                select(select(TaskGroup.id).join(Task).where(TaskGroup.course_id == course.id).exists())
+            )
+            has_score = session.scalar(
+                select(select(Grade.id).join(UserOnCourse).where(UserOnCourse.course_id == course.id).exists())
+            )
+            return CourseSetupProgress(
+                frozenset(CourseSetupStep(step) for step in course.setup_confirmations),
+                bool(has_tasks),
+                bool(has_score),
+            )
+
+    def set_course_setup_confirmation(self, course_name: str, step: CourseSetupStep, confirmed: bool) -> None:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None:
+                raise NoResultFound(course_name)
+            confirmations = set(course.setup_confirmations)
+            if confirmed:
+                confirmations.add(step.value)
+            else:
+                confirmations.discard(step.value)
+            course.setup_confirmations = sorted(confirmations)
+            session.commit()
 
     def edit_course(
         self,
@@ -1251,6 +1417,43 @@ class DataBaseApi(StorageApi):
                 logger.warning("User '%s' isn't enrolled in course '%s'", username, course_name)
                 return False
 
+    def student_repository_access(self, course_name: str, username: str) -> tuple[str | None, bool]:
+        with self._session_create() as session:
+            query = (
+                select(models.UserOnCourse.rms_repository_id, models.UserOnCourse.rms_repository_revoked)
+                .join(models.User)
+                .join(models.Course)
+                .where(models.User.username == username, models.Course.name == course_name)
+            )
+            link = session.execute(query).one_or_none()
+            return (None, False) if link is None else (link.rms_repository_id, link.rms_repository_revoked)
+
+    def set_student_repository_access(
+        self, course_name: str, username: str, repository_id: str, apply_role: Callable[[], None], *, revoked: bool
+    ) -> None:
+        with self._session_create() as session:
+            query = (
+                select(models.UserOnCourse)
+                .join(models.User)
+                .join(models.Course)
+                .where(models.User.username == username, models.Course.name == course_name)
+                .with_for_update(of=models.UserOnCourse)
+            )
+            link = session.scalars(query).one()
+            if link.rms_repository_id not in {None, repository_id}:
+                raise ValueError("The student's repository binding changed")
+            try:
+                apply_role()
+            except RmsApiException:
+                if revoked:
+                    link.rms_repository_id = repository_id
+                    link.rms_repository_revoked = True
+                    session.commit()
+                raise
+            link.rms_repository_id = repository_id
+            link.rms_repository_revoked = revoked
+            session.commit()
+
     @staticmethod
     def _bind_or_validate_existing_user(
         session: Session, user: models.User, first_name: str, last_name: str, rms_id: str, auth_id: int
@@ -1299,6 +1502,15 @@ class DataBaseApi(StorageApi):
                 if existing_user is not None:
                     self._bind_or_validate_existing_user(session, existing_user, first_name, last_name, rms_id, auth_id)
                     return
+                if (
+                    session.scalar(
+                        select(models.User.id)
+                        .where(or_(models.User.rms_id == rms_id, models.User.auth_id == auth_id))
+                        .limit(1)
+                    )
+                    is not None
+                ):
+                    raise UserIdentityConflictError("Provider identity is already linked to a different username")
                 raise
             logger.info("User '%s' created or updated in database", username)
 

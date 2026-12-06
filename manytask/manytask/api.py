@@ -50,11 +50,19 @@ from .config import (
 )
 from pydantic import BaseModel
 from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
-from .gitlab_submissions import finish_gitlab_run, receive_gitlab_push, start_gitlab_run
+from .gitlab_submissions import finish_gitlab_run, receive_gitlab_push, reconcile_gitlab_submissions, start_gitlab_run
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
+from .sourcecraft import SourceCraftApi
 from .submission_auth import verify_submission_report_token
+from .sourcecraft_submissions import (
+    finish_sourcecraft_run,
+    receive_sourcecraft_push,
+    reconcile_sourcecraft_deliveries,
+    start_sourcecraft_run,
+)
 from .submission_contract import ScopedSubmissionReport, SubmissionConflict, SubmissionScopeError
+from .submission_history import download_attempt, list_attempts
 from .utils.database import get_database_table_data
 from .utils.generic import (
     check_course_creation_namespace_permission,
@@ -68,6 +76,8 @@ from .verdict import SubmissionVerdict
 logger = logging.getLogger(__name__)
 bp = Blueprint("api", __name__, url_prefix="/api/<course_name>")
 namespace_bp = Blueprint("namespace_api", __name__, url_prefix="/api")
+bp.cli.add_command(reconcile_gitlab_submissions)
+bp.cli.add_command(reconcile_sourcecraft_deliveries)
 
 
 def __get_course_or_not_found(storage_api: StorageApi, course_name: str) -> Course:
@@ -582,6 +592,26 @@ def complete_gitlab_run(course_name: str, run_id: int) -> ResponseReturnValue:
     return finish_gitlab_run(app, course_name, run_id)
 
 
+@bp.post("/submissions/sourcecraft/push")
+def sourcecraft_push(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return receive_sourcecraft_push(app, course_name)
+
+
+@bp.post("/submissions/sourcecraft/runs")
+@requires_token
+def sourcecraft_start_run(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return start_sourcecraft_run(app, course_name)
+
+
+@bp.post("/submissions/sourcecraft/runs/<int:run_id>/finish")
+@requires_token
+def sourcecraft_finish_run(course_name: str, run_id: int) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return finish_sourcecraft_run(app, course_name, run_id)
+
+
 @bp.post("/report")
 @_requires_report_token
 @requires_ready
@@ -683,6 +713,20 @@ def report_score(course_name: str, scope: ScopedSubmissionReport | None = None) 
     return result, HTTPStatus.OK
 
 
+@bp.get("/submissions/<task_name>")
+@requires_auth
+def list_submissions(course_name: str, task_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return list_attempts(app, course_name, task_name)
+
+
+@bp.get("/submissions/<task_name>/<int:submission_id>/snapshot")
+@requires_auth
+def download_submission(course_name: str, task_name: str, submission_id: int) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return download_attempt(app, course_name, task_name, submission_id)
+
+
 @bp.get("/score")
 @requires_token
 @requires_ready
@@ -723,13 +767,19 @@ def ping(course_name: str) -> ResponseReturnValue:
 def is_admin(course_name: str) -> ResponseReturnValue:
     app: CustomFlask = current_app  # type: ignore
     rms_username = request.args.get("rms_username")
-    if not rms_username:
-        abort(HTTPStatus.BAD_REQUEST, "Query parameter `rms_username` is required")
-    try:
-        rms_user = app.rms_api.get_rms_user_by_username(rms_username)
-    except RmsApiException:
-        return jsonify(IsAdminResponse(rms_username=rms_username, is_admin=False).model_dump()), HTTPStatus.OK
-    stored = app.storage_api.get_stored_user_by_rms_id(rms_user.id)
+    rms_id = request.args.get("rms_id")
+    if (rms_id is None) == (rms_username is None) or not (rms_id or rms_username or "").strip():
+        abort(HTTPStatus.BAD_REQUEST, "Provide exactly one nonblank value for rms_username or rms_id")
+    if rms_id is not None:
+        stored = app.storage_api.get_stored_user_by_rms_id(rms_id)
+        rms_username = stored.username if stored is not None else rms_id
+    else:
+        assert rms_username is not None
+        try:
+            rms_user = app.rms_api.get_rms_user_by_username(rms_username)
+        except RmsApiException:
+            return jsonify(IsAdminResponse(rms_username=rms_username, is_admin=False).model_dump()), HTTPStatus.OK
+        stored = app.storage_api.get_stored_user_by_rms_id(rms_user.id)
     if stored is None:
         return jsonify(IsAdminResponse(rms_username=rms_username, is_admin=False).model_dump()), HTTPStatus.OK
     return jsonify(
@@ -2109,3 +2159,45 @@ def assign_program_manager(course_name: str, validated_data: AssignProgramManage
         role=ROLE_PROGRAM_MANAGER,
     )
     return jsonify(response.model_dump()), HTTPStatus.CREATED
+
+
+class StudentRepositoryAccessRequest(BaseModel):
+    revoked: bool
+
+
+@bp.patch("/student-repository/<int:user_id>/access")
+@requires_auth
+@requires_json_validation(StudentRepositoryAccessRequest)
+def set_student_repository_access(
+    course_name: str, user_id: int, validated_data: StudentRepositoryAccessRequest
+) -> ResponseReturnValue:
+    denied = _check_course_admin_access(course_name)
+    if denied is not None:
+        return denied
+    app: CustomFlask = current_app  # type: ignore
+    rms = app.rms_api
+    if not isinstance(rms, SourceCraftApi):
+        abort(HTTPStatus.NOT_IMPLEMENTED, "This operation manages SourceCraft repository roles")
+    course = __get_course_or_not_found(app.storage_api, course_name)
+    user = app.storage_api.get_stored_user_by_db_id(user_id)
+    if user is None or not app.storage_api.check_user_on_course(course_name, user.username):
+        abort(HTTPStatus.NOT_FOUND, "Student is not enrolled in this course")
+    expected_id, _ = app.storage_api.student_repository_access(course_name, user.username)
+    revoke = validated_data.revoked
+    try:
+        profile = rms.get_rms_user_by_id(user.rms_id)
+        if profile.id != user.rms_id:
+            raise RmsApiException("The provider profile no longer matches the enrolled user")
+        repository_id, _ = rms.student_repository_for_role(profile, course.gitlab_course_students_group, expected_id)
+        app.storage_api.set_student_repository_access(
+            course_name,
+            user.username,
+            repository_id,
+            lambda: rms.change_student_repository_role(repository_id, profile.id, revoke=revoke),
+            revoked=revoke,
+        )
+    except RmsApiException:
+        abort(HTTPStatus.BAD_GATEWAY, "Could not synchronize the SourceCraft role. Retry the same request.")
+    except (ValueError, NoResultFound):
+        abort(HTTPStatus.CONFLICT, "The student's repository binding changed")
+    return "", HTTPStatus.NO_CONTENT

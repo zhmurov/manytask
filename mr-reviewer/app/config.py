@@ -1,6 +1,7 @@
 """Runtime configuration loaded from environment variables."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +17,10 @@ class Settings(BaseSettings):
     )
 
     gitlab_token: str = Field(default="", description="GitLab API token")
+    hosting_type: Literal["gitlab", "sourcecraft"] = "gitlab"
+    sourcecraft_token: str = ""
+    sourcecraft_organization: str = ""
+    sourcecraft_api_url: str = "https://api.sourcecraft.tech"
     admin_token: str = Field(default="", description="Admin API token for /courses")
     redis_url: str = Field(default="redis://localhost:6379/0", description="Redis URL", alias="REDIS_URL")
     manytask_base_url: str = Field(
