@@ -35,3 +35,10 @@ and use the AWS SDK credential chain for the app's restricted read/write identit
 Each push has its own archive state. The app verifies stored bytes against the SHA-256 digest
 before marking a snapshot ready. Missing revisions, oversized snapshots and unverified uploads
 remain visible to operators for retry.
+
+Use a browser session to read `GET /api/<course_name>/submissions/<task_name>`.
+It returns the latest attempts and a `next_before_id` cursor for earlier ones. Pass
+`?before_id=<cursor>` for another page. Students see their own history. Course
+administrators can pass `?username=<student>` to open an enrolled student's history.
+The per-attempt `download_url` rechecks access and verifies the archived bytes before
+returning a private ZIP attachment.
