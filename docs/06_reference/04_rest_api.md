@@ -35,3 +35,14 @@ and use the AWS SDK credential chain for the app's restricted read/write identit
 Each push has its own archive state. The app verifies stored bytes against the SHA-256 digest
 before marking a snapshot ready. Missing revisions, oversized snapshots and unverified uploads
 remain visible to operators for retry.
+
+Use `flask api backfill-submissions MANIFEST MIRROR_ROOT` to preview a confirmed historical
+CI export. The JSON Lines manifest has one row per pipeline attempt and records its
+`provider`, `pipeline_id`, `course_name`, `rms_user_id`, `repository_id`, the mirror
+`repository` path relative to `MIRROR_ROOT`, and the full `revision_sha`. Include
+the provider `run_url` and an `attempts` list when available. Each attempt includes
+`task_name`, `verdict`, a timezone-aware `submit_time`, and optionally its original
+`reported_score` and `applied_score`. Source mirrors and manifest rows must come from
+verified provider records. Use `--apply` to store confirmed snapshots and attempts under
+stable historical identities. Existing grades and manual overrides remain intact, including
+on finished courses. Score-only evidence and unavailable revisions are reported separately.

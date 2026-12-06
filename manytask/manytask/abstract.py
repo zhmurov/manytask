@@ -10,6 +10,7 @@ from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
 from .submission_contract import (
     ArchiveObject,
     ArchiveState,
+    HistoricalResult,
     ProviderPush,
     RunRegistration,
     SubmissionArchive,
@@ -214,7 +215,7 @@ class StorageApi(ABC):
         ...
 
     @abstractmethod
-    def register_submission_push(self, push: ProviderPush) -> int: ...
+    def register_submission_push(self, push: ProviderPush, *, historical: bool = False) -> int: ...
 
     @abstractmethod
     def start_submission_run(self, push_id: int, registration: RunRegistration) -> int: ...
@@ -226,6 +227,9 @@ class StorageApi(ABC):
     def store_submission_archive(
         self, push_id: int, state: ArchiveState, archive: ArchiveObject | None = None
     ) -> SubmissionArchive: ...
+
+    @abstractmethod
+    def store_historical_submission(self, run_id: int, result: HistoricalResult) -> int: ...
 
     @abstractmethod
     def create_course(
@@ -264,7 +268,9 @@ class StorageApi(ABC):
     ) -> Course | None: ...
 
     @abstractmethod
-    def find_task(self, course_name: str, task_name: str) -> tuple[Course, ManytaskGroupConfig, ManytaskTaskConfig]: ...
+    def find_task(
+        self, course_name: str, task_name: str, *, include_disabled: bool = False
+    ) -> tuple[Course, ManytaskGroupConfig, ManytaskTaskConfig]: ...
 
     @abstractmethod
     def get_groups(
