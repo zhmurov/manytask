@@ -1,78 +1,33 @@
 """Receive a trusted GitLab push and archive its exact student revision."""
 
-import base64
 import os
 import re
 import secrets
-import subprocess
-from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from http import HTTPStatus
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from flask import abort, request
 from sqlalchemy.exc import NoResultFound
 
 from .abstract import RmsApiException
+from .git_snapshot import provider_snapshot_repository
 from .glab import GitLabApi
 from .main import CustomFlask
 from .revision_snapshot import RevisionUnavailable
 from .submission_archive import archive_submission
 from .submission_contract import ArchiveState, ProviderPush, SubmissionConflict, SubmissionScopeError
 
-_FETCH_TIMEOUT = 30
 _PROJECT_ID = re.compile(r"[1-9][0-9]{0,18}")
 _SHA = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 
 
-@contextmanager
 def gitlab_snapshot_repository(
-    base_url: str,
-    project_path: str,
-    revision: str,
-    read_token: str,
-    *,
-    verify_ssl: bool = True,
-) -> Iterator[Path]:
-    """Fetch one verified revision into a temporary bare repository."""
-    credential = base64.b64encode(f"oauth2:{read_token}".encode()).decode()
+    base_url: str, project_path: str, revision: str, read_token: str, *, verify_ssl: bool = True
+) -> AbstractContextManager[Path]:
     url = f"{base_url.rstrip('/')}/{quote(project_path, safe='/')}.git"
-    config = {
-        "http.extraHeader": f"Authorization: Basic {credential}",
-        "http.followRedirects": "false",
-        "http.sslVerify": str(verify_ssl).lower(),
-        "credential.helper": "",
-    }
-    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    git_env.update(GIT_CONFIG_COUNT=str(len(config)), GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1")
-    for index, (key, value) in enumerate(config.items()):
-        git_env[f"GIT_CONFIG_KEY_{index}"] = key
-        git_env[f"GIT_CONFIG_VALUE_{index}"] = value
-
-    with TemporaryDirectory(prefix="manytask-revision-") as directory:
-        repository = Path(directory)
-        try:
-            subprocess.run(
-                ["git", "-C", directory, "init", "--bare"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=_FETCH_TIMEOUT,
-                env=git_env,
-            )
-            subprocess.run(
-                ["git", "-C", directory, "fetch", "--depth=1", "--no-tags", "--", url, revision],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=_FETCH_TIMEOUT,
-                env=git_env,
-            )
-        except (OSError, subprocess.SubprocessError) as error:
-            raise RevisionUnavailable("GitLab could not supply the requested revision") from error
-        yield repository
+    return provider_snapshot_repository(url, "oauth2", revision, read_token, verify_ssl=verify_ssl)
 
 
 def _webhook_token(app: CustomFlask) -> str:
