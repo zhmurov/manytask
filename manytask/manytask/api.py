@@ -54,7 +54,7 @@ from .gitlab_submissions import finish_gitlab_run, receive_gitlab_push, reconcil
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
 from .submission_auth import verify_submission_report_token
-from .sourcecraft_submissions import receive_sourcecraft_push
+from .sourcecraft_submissions import finish_sourcecraft_run, receive_sourcecraft_push, start_sourcecraft_run
 from .submission_contract import ScopedSubmissionReport, SubmissionConflict, SubmissionScopeError
 from .utils.database import get_database_table_data
 from .utils.generic import (
@@ -588,6 +588,20 @@ def complete_gitlab_run(course_name: str, run_id: int) -> ResponseReturnValue:
 def sourcecraft_push(course_name: str) -> ResponseReturnValue:
     app: CustomFlask = current_app  # type: ignore
     return receive_sourcecraft_push(app, course_name)
+
+
+@bp.post("/submissions/sourcecraft/runs")
+@requires_token
+def sourcecraft_start_run(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return start_sourcecraft_run(app, course_name)
+
+
+@bp.post("/submissions/sourcecraft/runs/<int:run_id>/finish")
+@requires_token
+def sourcecraft_finish_run(course_name: str, run_id: int) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return finish_sourcecraft_run(app, course_name, run_id)
 
 
 @bp.post("/report")

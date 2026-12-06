@@ -45,3 +45,57 @@ def test_reject_modified_body_before_api_reads(monkeypatch: pytest.MonkeyPatch) 
         "/push", data=body + b"\n", headers={"X-Src-Signature": signature, "X-Src-Event": "repository.push"}
     )
     assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_private_sourcecraft_run_requires_the_signed_pusher() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from manytask.api import bp
+    from manytask.sourcecraft import SourceCraftApi
+    from manytask.submission_contract import ArchiveState, SubmissionArchive
+    from tests.helpers import make_flask_app
+
+    app = make_flask_app(bp)
+    app.secret_key = "signing-key"
+    app.storage_api = MagicMock()
+    app.rms_api = MagicMock(spec=SourceCraftApi)
+    app.storage_api.get_course.return_value = SimpleNamespace(token="course-credential")
+    app.storage_api.find_registered_push.return_value = SimpleNamespace(
+        course_name="course",
+        push_id=4,
+        repository_id="test-repo",
+        rms_user_id="test-student",
+        revision_sha=SHA,
+        before_sha=PRIOR,
+    )
+    app.storage_api.get_submission_archive.return_value = SubmissionArchive(4, SHA, ArchiveState.READY)
+    app.storage_api.start_submission_run.return_value = 5
+    app.storage_api.get_groups.return_value = [SimpleNamespace(tasks=[SimpleNamespace(name="hello", enabled=True)])]
+    app.rms_api.verify_grading_run.return_value = "https://source.example.test/school/private/cicd/runs/9"
+    data = {
+        "event_id": "test-event",
+        "student_repository_id": "test-repo",
+        "caller_id": "someone-else",
+        "sha": SHA,
+        "before_sha": PRIOR,
+        "grading_repository_id": "private",
+        "grading_run_slug": "9",
+        "dispatcher_run_slug": "12",
+        "config_version": "v1",
+        "checker_version": "image",
+    }
+    path = "/api/course/submissions/sourcecraft/runs"
+    with app.test_client() as client:
+        response = client.post(path, json=data, headers={"Authorization": "Bearer course-credential"})
+        assert response.status_code == HTTPStatus.FORBIDDEN
+        app.rms_api.verify_grading_run.assert_not_called()
+        response = client.post(
+            path,
+            json={**data, "caller_id": "test-student"},
+            headers={"Authorization": "Bearer course-credential"},
+        )
+    assert response.status_code == HTTPStatus.OK
+    assert response.headers["Cache-Control"] == "no-store"
+    assert set(response.json["task_credentials"]) == {"hello"}
+    assert app.storage_api.start_submission_run.call_args.args[1].provider_run_id == "test-repo:12/private:9"

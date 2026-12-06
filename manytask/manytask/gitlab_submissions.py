@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from dataclasses import asdict
 from http import HTTPStatus

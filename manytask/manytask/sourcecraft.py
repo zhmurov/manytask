@@ -319,6 +319,24 @@ class SourceCraftApi(RmsApi):
             raise RmsApiException("The SourceCraft repository is outside the pusher's course enrollment")
         return f"https://git.sourcecraft.dev/{quote(self._org_slug, safe='')}/{quote(slug, safe='')}.git"
 
+    def verify_grading_run(self, repo_id: str, run_slug: str) -> str:
+        identifier = quote(repo_id, safe="")
+        response = self._request("GET", f"repos/id:{identifier}")
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("The private SourceCraft grading repository could not be verified")
+        repo = response.json()
+        if (
+            repo.get("id") != repo_id
+            or repo.get("organization", {}).get("slug") != self._org_slug
+            or repo.get("visibility") != "private"
+        ):
+            raise RmsApiException("The grading repository must be private and in the configured organization")
+        slug = quote(repo["slug"], safe="")
+        response = self._request("GET", f"repos/{self._org_slug}/{slug}/cicd/runs/{run_slug}")
+        if response.status_code != HTTPStatus.OK or response.json().get("slug") != run_slug:
+            raise RmsApiException("The SourceCraft grading run could not be verified")
+        return f"{self._base_url.rstrip('/')}/{self._org_slug}/{slug}/cicd/runs/{run_slug}"
+
     def check_project_exists(
         self,
         project_name: str,
