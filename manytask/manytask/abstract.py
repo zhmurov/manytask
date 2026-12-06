@@ -16,6 +16,7 @@ from .submission_contract import (
     RunRegistration,
     ScopedSubmissionReport,
     SubmissionArchive,
+    SubmissionHistoryRow,
     SubmissionReceipt,
 )
 from .verdict import SubmissionVerdict
@@ -243,6 +244,16 @@ class StorageApi(ABC):
     def finish_submission_run(
         self, course_name: str, run_id: int, completion: RunCompletion, *, provider: str
     ) -> datetime: ...
+
+    @abstractmethod
+    def list_submission_history(
+        self, course_name: str, username: str, task_name: str, *, before_id: int | None, limit: int
+    ) -> list[SubmissionHistoryRow]: ...
+
+    @abstractmethod
+    def get_task_submission_archive(
+        self, course_name: str, username: str, task_name: str, submission_id: int
+    ) -> SubmissionArchive | None: ...
 
     @abstractmethod
     def create_course(

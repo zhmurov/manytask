@@ -2746,3 +2746,54 @@ def test_snapshot_verification_and_retry(submission_app: Any, session: Session, 
     assert json.loads(result.object.manifest)["revision_sha"] == revision
     assert db_api.get_submission_archive(push_id) == result
     assert db_api.store_submission_archive(push_id, ArchiveState.FAILED) == result
+
+
+def test_student_submission_history_and_snapshot_are_private(
+    submission_app: Any, session: Session, tmp_path: Path
+) -> None:
+    db = submission_app.storage_api
+    repo, revision = build_student_repo(tmp_path)
+    rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
+    push = ProviderPush("gitlab", "event-history", "repo-1", revision, None, FIRST_COURSE_NAME, rms_id)
+    push_id = db.register_submission_push(push)
+    session.query(SubmissionPush).filter_by(id=push_id).one().received_at = datetime(2000, 2, 1, tzinfo=timezone.utc)
+    session.commit()
+    run_id = db.start_submission_run(push_id, RunRegistration("pipeline-job", ("task_0_0",), "config-1", "checker"))
+    assert _post_submission(submission_app, run_id=run_id, score="50").status_code == HTTPStatus.OK
+    assert _post_submission(submission_app, verdict="FAIL").status_code == HTTPStatus.OK
+
+    objects: dict[str, bytes] = {}
+    archive = MagicMock()
+    archive.put.side_effect = objects.__setitem__
+    archive.get.side_effect = lambda key, _: objects[key]
+    assert archive_submission(db, archive, push_id, repo).state is ArchiveState.READY
+    submission_app.submission_archive = archive
+    submission_app.debug = True  # Access policy is tested separately from the OAuth transport.
+    client = submission_app.test_client()
+    path = f"/api/{FIRST_COURSE_NAME}/submissions/task_0_0"
+    assert client.get(path).status_code == HTTPStatus.FORBIDDEN
+    with client.session_transaction() as browser_session:
+        browser_session["manytask"] = {"username": TEST_USERNAME}
+    history = client.get(path)
+    assert history.status_code == HTTPStatus.OK
+    assert history.cache_control.no_store
+    failure, success = history.json["attempts"]
+    assert failure["verdict"] == "FAIL"
+    assert failure["download_url"] is None
+    assert success["revision_sha"] == revision
+    assert success["reported_score"] == success["applied_score"] == int("50")
+
+    snapshot = client.get(success["download_url"])
+    assert snapshot.status_code == HTTPStatus.OK
+    assert snapshot.mimetype == "application/zip"
+    assert snapshot.data == next(iter(objects.values()))
+    assert snapshot.cache_control.no_store
+    assert client.get(path, query_string={"username": TEST_USERNAME_1}).status_code == HTTPStatus.FORBIDDEN
+    assert (
+        client.get(f"/api/{FIRST_COURSE_NAME}/submissions/task_0_1/{success['submission_id']}/snapshot").status_code
+        == HTTPStatus.NOT_FOUND
+    )
+
+    with client.session_transaction() as browser_session:
+        browser_session["manytask"] = {"username": TEST_USERNAME_1}
+    assert client.get(success["download_url"]).status_code == HTTPStatus.FORBIDDEN
