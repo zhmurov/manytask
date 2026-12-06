@@ -43,3 +43,10 @@ For GitLab push ingestion, register a Push Hook for the pilot course at
 The server resolves the project and enrollment, saves the GitLab event ID and push range,
 and fetches the exact commit into a temporary bare repository for archiving.
 Replaying the GitLab event retries an incomplete archive.
+
+Version 1 uses a short-lived bearer credential for one course, run and task.
+The server uses the enrolled student and receipt time of the trusted push to apply deadline
+and score rules. A version 1 request may omit the student identity. If it sends `user_id`,
+the value must match the registered run. Set `MANYTASK_SCOPED_REPORT_COURSES` to a
+comma-separated list of pilot courses to require scoped reports there. Older courses continue
+to accept the course token.

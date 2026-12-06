@@ -51,6 +51,7 @@ from manytask.models import (
     Namespace,
     PrimaryFormula,
     Submission,
+    SubmissionPush,
     Task,
     TaskGroup,
     User,
@@ -59,6 +60,7 @@ from manytask.models import (
     UserOnNamespaceRole,
 )
 from manytask.submission_archive import archive_submission
+from manytask.submission_auth import issue_submission_report_token
 from manytask.submission_contract import ArchiveState, ProviderPush, RunRegistration, SubmissionConflict
 from manytask.utils.flask import get_courses
 from manytask.verdict import SubmissionVerdict
@@ -947,6 +949,7 @@ def _post_submission(
     score: str | None = None,
     task_name: str = "task_0_0",
     run_id: int | None = None,
+    auth_token: str | None = None,
 ) -> Response:
     course = app.storage_api.get_course(FIRST_COURSE_NAME)
     data = {
@@ -956,7 +959,10 @@ def _post_submission(
         "submit_time": "2026-11-15 10:20:30+0530",
     }
     if run_id is not None:
+        data.pop("username")
         data.update(contract_version="1", run_id=str(run_id))
+        if auth_token is None:
+            auth_token = issue_submission_report_token(app.secret_key, FIRST_COURSE_NAME, run_id, task_name)
     if verdict is not None:
         data["verdict"] = verdict
     if score is not None:
@@ -964,7 +970,7 @@ def _post_submission(
     return app.test_client().post(
         f"/api/{FIRST_COURSE_NAME}/report",
         data=data,
-        headers={"Authorization": f"Bearer {course.token}"},
+        headers={"Authorization": f"Bearer {auth_token or course.token}"},
     )
 
 
@@ -2681,13 +2687,28 @@ def test_versioned_report_deduplication_and_run_scope(submission_app: Any, sessi
         db_api.register_submission_push(replace(push, repository_id="repo-2"))
 
     registration = RunRegistration("pipeline-job-1", ("task_0_0",), "config-1", "0.5")
+    # Make the trusted server timestamp fit the fixture's course deadlines.
+    trusted_time = datetime(2000, 2, 1, tzinfo=timezone.utc)
+    session.query(SubmissionPush).filter_by(id=push_id).one().received_at = trusted_time
+    session.commit()
     run_id = db_api.start_submission_run(push_id, registration)
     assert db_api.start_submission_run(push_id, registration) == run_id
+    wrong_course = issue_submission_report_token(submission_app.secret_key, SECOND_COURSE_NAME, run_id, "task_0_0")
+    assert (
+        _post_submission(submission_app, score="50", run_id=run_id, auth_token=wrong_course).status_code
+        == HTTPStatus.FORBIDDEN
+    )
+    course_token = db_api.get_course(FIRST_COURSE_NAME).token
+    assert (
+        _post_submission(submission_app, score="50", run_id=run_id, auth_token=course_token).status_code
+        == HTTPStatus.FORBIDDEN
+    )
     rejected = _post_submission(submission_app, score=str(first_score), run_id=run_id, task_name="task_0_1")
     assert rejected.status_code == HTTPStatus.FORBIDDEN
     accepted = _post_submission(submission_app, score=str(first_score), run_id=run_id)
     assert accepted.status_code == HTTPStatus.OK
     assert accepted.json["score"] == first_score
+    assert session.query(Submission).one().submit_time == trusted_time
 
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", lambda *_: manual_score)
     retried = _post_submission(submission_app, score=str(first_score), run_id=run_id)
