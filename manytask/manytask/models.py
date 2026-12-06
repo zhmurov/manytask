@@ -435,6 +435,10 @@ class SubmissionRun(Base):
     checker_version: Mapped[str]
     run_url: Mapped[str | None]
 
+    outcome: Mapped[str | None]
+    failure_stage: Mapped[str | None]
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     __table_args__ = (UniqueConstraint("push_id", "provider_run_id", name="uq_submission_runs_push_run"),)
 
 

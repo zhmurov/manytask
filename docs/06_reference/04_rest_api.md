@@ -50,3 +50,18 @@ and score rules. A version 1 request may omit the student identity. If it sends 
 the value must match the registered run. Set `MANYTASK_SCOPED_REPORT_COURSES` to a
 comma-separated list of pilot courses to require scoped reports there. Older courses continue
 to accept the course token.
+
+A trusted GitLab coordinator posts to `/api/<course_name>/submissions/gitlab/runs`
+before scheduling checks. It submits `push_id`, `pipeline_id`, a unique `run_id` for the
+pipeline attempt, the selected `tasks`, `config_version`, and `checker_version`. The app
+verifies the GitLab pipeline SHA and waits for a verified archive before returning the
+Manytask run ID and its scoped task credentials.
+
+The coordinator authenticates with `MANYTASK_GITLAB_SUBMISSION_REPORTER_TOKEN` and keeps it
+and the returned credentials in its trusted execution context. Student code runs in a separate
+job or sandbox with none of those credentials. The coordinator submits task results using
+the scoped credentials and records the terminal run at
+`POST /api/<course_name>/submissions/gitlab/runs/<run_id>/finish`.
+`outcome` accepts `success`, `build_error`, `incorrect`, `timeout`, `canceled` or
+`infrastructure_error`; include `failure_stage` when known. A coordinator can finish
+after a failed or canceled job even when it receives no task result.

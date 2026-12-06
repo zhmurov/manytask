@@ -764,6 +764,15 @@ class GitLabApi(RmsApi, AuthApi):
         except GitlabGetError as error:
             raise RmsApiException("GitLab project or student membership was not found") from error
 
+    def verify_submission_pipeline(self, project_id: str, pipeline_id: str, revision: str) -> str:
+        try:
+            pipeline = self._gitlab.projects.get(project_id, lazy=True).pipelines.get(pipeline_id)
+        except GitlabGetError as error:
+            raise RmsApiException("GitLab pipeline was not found") from error
+        if pipeline.sha != revision:
+            raise RmsApiException("GitLab pipeline is for a different revision")
+        return str(pipeline.web_url)
+
     def list_group_projects(self, group_path: str) -> list[str]:
         group = self._get_group_by_name(group_path)
         return [project.path_with_namespace for project in group.projects.list(get_all=True)]

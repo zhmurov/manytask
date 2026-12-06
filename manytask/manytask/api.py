@@ -50,7 +50,7 @@ from .config import (
 )
 from pydantic import BaseModel
 from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
-from .gitlab_submissions import receive_gitlab_push
+from .gitlab_submissions import finish_gitlab_run, receive_gitlab_push, start_gitlab_run
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
 from .submission_auth import verify_submission_report_token
@@ -568,6 +568,18 @@ def _report_timing(
     allow_reduction = request.form.get("allow_reduction", "False") == "True"
     submit_time = _process_submit_time(request.form.get("submit_time"), storage.get_now_with_timezone(course_name))
     return submit_time, check_deadline, allow_reduction
+
+
+@bp.post("/submissions/gitlab/runs")
+def submit_gitlab_run(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return start_gitlab_run(app, course_name)
+
+
+@bp.post("/submissions/gitlab/runs/<int:run_id>/finish")
+def complete_gitlab_run(course_name: str, run_id: int) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return finish_gitlab_run(app, course_name, run_id)
 
 
 @bp.post("/report")
