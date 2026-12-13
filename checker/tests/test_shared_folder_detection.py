@@ -108,14 +108,20 @@ def test_shared_folder_globs_match_from_task_root(
 
 
 @pytest.mark.parametrize("scope", ["default", "group", "file"])
-def test_shared_folder_detection_inherits_editable_patterns(
-    shared_course_factory: SharedCourseFactory, scope: str
+@pytest.mark.parametrize("parameter", ["allow_change", "check_on_change"])
+def test_shared_folder_detection_inherits_patterns(
+    shared_course_factory: SharedCourseFactory, scope: str, parameter: str
 ) -> None:
     course, repository, folder = shared_course_factory()
     path = folder / ".tasks.yml"
     config = yaml.safe_load(path.read_text())
-    config["tasks"]["seq-read"]["parameters"].pop("allow_change")
-    parameters = {"allow_change": ["inherited.cpp"]}
+    # Give siblings their own patterns so only seq-read matches the inherited list.
+    if parameter == "check_on_change":
+        for name in TASK_NAMES[1:]:
+            config["tasks"][name]["parameters"][parameter] = [f"{name}.cpp"]
+    else:
+        config["tasks"]["seq-read"]["parameters"].pop(parameter)
+    parameters = {parameter: ["inherited.cpp"]}
     defaults = None
     if scope == "default":
         defaults = parameters
@@ -149,16 +155,31 @@ def test_shared_task_without_patterns_keeps_folder_detection(
     assert _detect(course) == ["seq-read", "seq-write"]
 
 
+@pytest.mark.parametrize("patterns, expected", [(None, ["seq-read"]), ([], [])])
+def test_shared_folder_detection_distinguishes_null_and_empty_check_on_change(
+    shared_course_factory: SharedCourseFactory, patterns: list[str] | None, expected: list[str]
+) -> None:
+    course, repository, folder = shared_course_factory()
+    course.potential_tasks["seq-read"].config.parameters.root["check_on_change"] = (
+        patterns
+    )
+    (folder / "seq-read.cpp").write_text("new submission")
+    commit_task_tree(repository)
+
+    assert _detect(course) == expected
+
+
 @pytest.mark.parametrize("scope", ["default", "group"])
+@pytest.mark.parametrize("parameter", ["allow_change", "check_on_change"])
 def test_shared_folder_detection_rejects_inherited_sibling_patterns(
-    shared_course_factory: SharedCourseFactory, scope: str
+    shared_course_factory: SharedCourseFactory, scope: str, parameter: str
 ) -> None:
     course, repository, folder = shared_course_factory()
     path = folder / ".tasks.yml"
     config = yaml.safe_load(path.read_text())
     config["tasks"]["seq-read"].pop("parameters")
     path.write_text(yaml.safe_dump(config))
-    parameters = {"allow_change": ["../sibling/*.cpp"]}
+    parameters = {parameter: ["../sibling/*.cpp"]}
     if scope == "group":
         (folder / ".group.yml").write_text(
             yaml.safe_dump({"version": 1, "parameters": parameters})
@@ -166,7 +187,7 @@ def test_shared_folder_detection_rejects_inherited_sibling_patterns(
     commit_task_tree(repository)
     course = Course(course.manytask_config, folder.parent)
 
-    with pytest.raises(ValueError, match="inside the task folder"):
+    with pytest.raises(ValueError, match=f"{parameter}.*inside the task folder"):
         _detect(course, parameters if scope == "default" else None)
 
 
