@@ -241,6 +241,7 @@ class TestPipelineRunnerExecution:
         sample_plugins: dict[str, Type[PluginABC]],
         capsys: pytest.CaptureFixture[str],
     ) -> None:
+        sample_correct_pipeline[4].args["message"] = "${{ outputs.missing.percentage }}"
         pipeline_runner = PipelineRunner(
             pipeline=sample_correct_pipeline,
             plugins=sample_plugins,
@@ -306,6 +307,7 @@ class TestPipelineRunnerExecution:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         sample_correct_pipeline[2].fail = PipelineStageConfig.FailType.FAST
+        sample_correct_pipeline[3].run_if = "${{ outputs.missing.percentage > 0 }}"
         pipeline_runner = PipelineRunner(
             pipeline=sample_correct_pipeline,
             plugins=sample_plugins,
