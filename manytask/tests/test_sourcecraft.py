@@ -543,3 +543,10 @@ def test_revoke_only_roles_for_verified_user_and_pending_invitation(sourcecraft_
     with patch.object(sourcecraft_api, "_request", side_effect=responses) as request:
         sourcecraft_api.change_student_repository_role("permanent-id", TEST_RMS_ID, revoke=True)
     request.assert_called_with("POST", "repos/id:permanent-id/roles/remove", json={"subject_roles": [owned, pending]})
+
+
+def test_copy_history_normalizes_documented_sourcecraft_clone_url(sourcecraft_api: SourceCraftApi) -> None:
+    raw_url = f"https://git@git.sourcecraft.dev/{TEST_ORG}/student.git"
+    assert sourcecraft_api._git_https_url({"slug": "student", "clone_url": {"https": raw_url}}) == raw_url.replace(
+        "git@", "", 1
+    )
