@@ -656,6 +656,10 @@ def create_project(course_name: str) -> ResponseReturnValue:
     if existing_enrollment_redirect is not None:
         return existing_enrollment_redirect
 
+    if course.status.registration_closed:
+        flash("Registration is closed for this course.", "course_registration_closed")
+        abort(redirect(url_for("root.index")))
+
     def render_create_project(error_message: str | None = None) -> str:
         return render_template(
             "create_project.html",
@@ -984,8 +988,8 @@ def resume_course_creation(course_name: str) -> ResponseReturnValue:
             validate_csrf(request.form.get("csrf_token"))
         except ValidationError:
             abort(HTTPStatus.BAD_REQUEST)
-        if app.app_config.rms != "gitlab":
-            return "The current provider cannot resume this GitLab course.", HTTPStatus.CONFLICT
+        if app.app_config.rms != course.provisioning.provider:
+            return "The current provider does not match the saved course setup.", HTTPStatus.CONFLICT
         return _run_course_provisioning(app, course_name)
     return render_template("resume_course_creation.html", course=course, paused=request.args.get("paused") == "1")
 
@@ -1049,6 +1053,11 @@ def edit_course(course_name: str) -> ResponseReturnValue:
         course=course,
         eligible_course_admins=eligible_course_admins,
         rms=app.app_config.rms,
+        ci_repo_host=(
+            f"{app.app_config.sourcecraft_url.rstrip('/')}/{app.app_config.sourcecraft_org_slug}"
+            if app.app_config.rms == "sourcecraft"
+            else app.app_config.gitlab_oauth_url
+        ),
     )
 
 
