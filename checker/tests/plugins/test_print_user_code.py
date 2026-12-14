@@ -11,6 +11,11 @@ from checker.plugins import load_plugins
 from checker.plugins.print_user_code import PrintTaskFilesPlugin
 
 
+NOTICE = (
+    "Отзыв сгенерирован языковой моделью (LLM). Проверка работает в тестовом режиме."
+)
+
+
 @pytest.fixture
 def review_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     for variable in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
@@ -40,15 +45,19 @@ def test_review_uses_api_environment(
     monkeypatch.setenv("LLM_BASE_URL", f"https://llm.example{base_path}")
     monkeypatch.setenv("LLM_API_KEY", "test-token")
     monkeypatch.setenv("LLM_MODEL", "qwen3.5-2b")
+    response_text = (
+        " Ниже представлен учебный отзыв, составленный с учетом текущего состояния студента.\n\n"
+        "Feedback "
+    )
     api = requests_mock.post(
         "https://llm.example/v1/chat/completions",
-        json={"choices": [{"message": {"content": " Feedback "}}]},
+        json={"choices": [{"message": {"content": response_text}}]},
     )
 
     plugin = load_plugins()["LLM Review"]()
     result = plugin.run(review_args)
 
-    assert result.output == "Feedback"
+    assert result.output == f"{NOTICE}\n\nFeedback"
     assert api.call_count == 1
     assert api.last_request.headers["Authorization"] == "Bearer test-token"
     payload = api.last_request.json()
@@ -71,7 +80,7 @@ def test_review_keeps_ollama_support(
         {**review_args, "ollama_url": ollama_url, "model": "qwen3:8b"}
     )
 
-    assert result.output == "Feedback"
+    assert result.output == f"{NOTICE}\n\nFeedback"
     assert "Authorization" not in api.last_request.headers
     payload = api.last_request.json()
     assert payload["model"] == "qwen3:8b"
@@ -162,9 +171,8 @@ def test_llm_check_controls_task_pipeline_verdict(
     result = pipeline.run(context)
 
     assert result.failed is not passed
-    assert result.stage_results[0].output == (
-        feedback if passed else f"solution.py:2\n{feedback}"
-    )
+    expected_body = feedback if passed else f"solution.py:2\n{feedback}"
+    assert result.stage_results[0].output == f"{NOTICE}\n\n{expected_body}"
     payload = api.last_request.json()
     assert payload["response_format"] == {"type": "json_object"}
     assert payload["temperature"] == 0
@@ -195,7 +203,10 @@ def test_ollama_check_can_report_a_missing_method_without_a_line(
     with pytest.raises(PluginExecutionFailed, match="found a mismatch") as error:
         PrintTaskFilesPlugin().run(check_args)
 
-    assert error.value.output == "solution.py\nThere is no implementation of a."
+    assert (
+        error.value.output
+        == f"{NOTICE}\n\nsolution.py\nThere is no implementation of a."
+    )
     assert api.last_request.json()["format"] == "json"
     assert api.last_request.json()["options"] == {"temperature": 0}
 

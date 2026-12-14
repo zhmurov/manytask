@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,6 +16,11 @@ from pydantic import (
 
 from checker.exceptions import PluginExecutionFailed, TestingError
 from checker.plugins import PluginABC, PluginOutput
+
+
+FEEDBACK_NOTICE = (
+    "Отзыв сгенерирован языковой моделью (LLM). Проверка работает в тестовом режиме."
+)
 
 
 class ReviewVerdict(BaseModel):
@@ -239,7 +245,7 @@ class PrintTaskFilesPlugin(PluginABC):
 Ты — опытный преподаватель.
 
 Твоя задача — дать студенту образовательную обратную связь
-по его программному решению.
+по его программному решению. Начни сразу с раздела «Сильные стороны».
 
 ВАЖНЫЙ КОНТЕКСТ:
 
@@ -397,14 +403,27 @@ passed (boolean). Если вместо требуемого метода объ
         ]
 
     @staticmethod
-    def _apply_verdict(content: str, student_files: dict[str, list[str]]) -> str:
+    def _format_feedback(feedback: str, *, location: str | None = None) -> str:
+        feedback = re.sub(
+            r"^Ниже представлен учебный отзыв, составленный с уч[её]том "
+            r"текущего состояния студента\.\s*",
+            "",
+            feedback,
+            flags=re.IGNORECASE,
+        )
+        if location is not None:
+            feedback = f"{location}\n{feedback}"
+        return f"{FEEDBACK_NOTICE}\n\n{feedback}".rstrip()
+
+    @classmethod
+    def _apply_verdict(cls, content: str, student_files: dict[str, list[str]]) -> str:
         try:
             verdict = ReviewVerdict.model_validate_json(content)
         except ValidationError:
             raise TestingError("LLM check returned an invalid verdict") from None
 
         if verdict.passed:
-            return verdict.feedback
+            return cls._format_feedback(verdict.feedback)
         if verdict.file is None or verdict.file not in student_files:
             raise TestingError("LLM check did not identify a submitted file")
         location = verdict.file
@@ -421,7 +440,8 @@ passed (boolean). Если вместо требуемого метода объ
             if len(matches) == 1:
                 location = f"{location}:{matches[0]}"
         raise PluginExecutionFailed(
-            "LLM check found a mismatch", output=f"{location}\n{verdict.feedback}"
+            "LLM check found a mismatch",
+            output=cls._format_feedback(verdict.feedback, location=location),
         )
 
     @staticmethod
@@ -603,4 +623,6 @@ passed (boolean). Если вместо требуемого метода объ
 
         if args.check_question is not None:
             feedback = self._apply_verdict(feedback, student_files)
+        else:
+            feedback = self._format_feedback(feedback)
         return PluginOutput(output=feedback)
