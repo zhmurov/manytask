@@ -772,8 +772,12 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
         use_template = request.form.get("use_course_template") == "on"
         template_language = request.form.get("template_language", "").strip()
 
-        # Both repository fields contain full paths; the RMS receives the private path relative to the course group.
-        gitlab_course_group_full_path = "/".join(gitlab_course_public_repo.split("/")[:-1])
+        # SourceCraft repositories have flat names, so their course prefix comes from the form.
+        gitlab_course_group_full_path = (
+            gitlab_course_group
+            if app.app_config.rms == "sourcecraft"
+            else "/".join(gitlab_course_public_repo.split("/")[:-1])
+        )
         if create_private_repo:
             private_repo_error = _private_repo_form_error(
                 app.app_config.rms,
@@ -792,8 +796,6 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
                     labels=app.create_course_labels,
                 )
 
-        # Compute full path for course group from public repo path
-        # e.g., "hse4-namespace/hse4-this-is-hell-3/public-2025-fall" -> "hse4-namespace/hse4-this-is-hell-3"
         private_repo_path = private_repo_full_path.removeprefix(f"{gitlab_course_group_full_path}/")
         conflict = get_course_creation_conflict(app.storage_api, course_name, gitlab_course_group_full_path)
         if conflict is not None:
